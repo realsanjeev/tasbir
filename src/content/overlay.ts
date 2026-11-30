@@ -1,0 +1,405 @@
+import { ERROR_TEXT, type DownloadError, type JobState, type Msg, type Settings } from '../shared/types'
+import { filenameFromUrl, policyError } from '../shared/url'
+import { bestImageUrl } from './detect'
+
+export interface Target {
+  el: Element
+  url: string
+}
+
+const BTN = 32
+const INSET = 8
+const STACK_DEPTH = 12
+const IDLE_CHECK_MS = 250
+const CLIP_OVERFLOW = /^(hidden|clip|scroll|auto)$/
+
+/** Rendered-size threshold: both sides must reach minSize. */
+export function qualifies(rect: { width: number; height: number }, minSize: number): boolean {
+  return rect.width >= minSize && rect.height >= minSize
+}
+
+/**
+ * First element in a hit-test stack (topmost first) that is a large-enough <img> or CSS background image
+ * with an allowed URL. Looking through the stack finds images under transparent overlay divs.
+ */
+export function pickTarget(stack: Element[], minSize: number, pageUrl: string, skip?: Element): Target | null {
+  for (const el of stack.slice(0, STACK_DEPTH)) {
+    if (el === skip || !qualifies(el.getBoundingClientRect(), minSize)) continue
+    const url = bestImageUrl(el)
+    if (url && !policyError(url, pageUrl)) return { el, url }
+  }
+  return null
+}
+
+/** Target for a focused element: itself, or an image inside it (typically a link wrapping an image). */
+export function focusTarget(el: Element, minSize: number, pageUrl: string): Target | null {
+  if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return null
+  return pickTarget([el, ...el.querySelectorAll('img')], minSize, pageUrl)
+}
+
+export function requestDownload(url: string): Promise<unknown> {
+  const msg: Msg = {
+    type: 'download',
+    origin: 'overlay',
+    items: [{ url, kind: 'image', filename: filenameFromUrl(url, document.title || 'image'), pageUrl: location.href }],
+  }
+  return chrome.runtime.sendMessage(msg)
+}
+
+type View = 'idle' | 'busy' | 'done' | 'failed'
+const ICONS: Record<View, string> = {
+  idle: 'M12 4v10m0 0l-4-4m4 4l4-4M5 19h14',
+  busy: 'M12 4a8 8 0 1 0 8 8',
+  done: 'M5 12.5l4.5 4.5L19 7',
+  failed: 'M12 6v8m0 3.5v.5',
+}
+
+const CSS = `
+button{position:fixed;top:0;left:0;width:${BTN}px;height:${BTN}px;margin:0;padding:0;border:1px solid rgba(255,255,255,.28);
+  border-radius:8px;display:grid;place-items:center;background:rgba(17,24,39,.88);color:#fff;opacity:.86;cursor:pointer;
+  pointer-events:auto;box-shadow:0 2px 6px rgba(0,0,0,.45);transition:opacity .15s,transform .12s,background-color .15s}
+button:hover,button:focus-visible{opacity:1}
+button:active{transform:scale(.94)}
+button:focus-visible{outline:2px solid #60a5fa;outline-offset:2px}
+button[hidden]{display:none}
+button[data-state=done]{background:rgba(21,128,61,.95);opacity:1}
+button[data-state=failed]{background:rgba(185,28,28,.95);opacity:1}
+button[data-state=busy]{opacity:1;cursor:progress}
+button[data-state=busy] svg{animation:spin 1s linear infinite}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.tip{position:fixed;top:0;left:0;max-width:min(300px,calc(100vw - 16px));padding:5px 8px;border-radius:6px;
+  border:1px solid rgba(255,255,255,.24);background:rgba(17,24,39,.94);color:#fff;font:12px/1.35 system-ui,sans-serif;
+  white-space:normal;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.tip[data-tone=failed]{background:rgba(153,27,27,.96)}
+.tip[hidden]{display:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){button{transition:none}button:active{transform:none}button[data-state=busy] svg{animation:none}}
+`
+
+/** Inline !important declarations beat page stylesheets, even `* {…!important}`. */
+const HOST_STYLE: [string, string][] = [
+  ['all', 'initial'], ['position', 'fixed'], ['top', '0'], ['left', '0'], ['width', '0'], ['height', '0'],
+  ['display', 'block'], ['z-index', '2147483000'], ['pointer-events', 'none'], ['opacity', '1'],
+  ['visibility', 'visible'], ['transform', 'none'], ['filter', 'none'], ['clip-path', 'none'], ['contain', 'none'],
+]
+
+/** Intersect a rect with any clipping ancestors (`overflow: hidden|clip|scroll|auto`). */
+function visibleBounds(el: Element, vw: number, vh: number) {
+  const r = el.getBoundingClientRect()
+  let left = Math.max(r.left, 0)
+  let right = Math.min(r.right, vw)
+  let top = Math.max(r.top, 0)
+  let bottom = Math.min(r.bottom, vh)
+  for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+    const cs = getComputedStyle(p)
+    const clipX = CLIP_OVERFLOW.test(cs.overflowX)
+    const clipY = CLIP_OVERFLOW.test(cs.overflowY)
+    if (!clipX && !clipY) continue
+    const ar = p.getBoundingClientRect()
+    if (ar.width === 0 && ar.height === 0) continue
+    if (clipX) {
+      left = Math.max(left, ar.left)
+      right = Math.min(right, ar.right)
+    }
+    if (clipY) {
+      top = Math.max(top, ar.top)
+      bottom = Math.min(bottom, ar.bottom)
+    }
+  }
+  return { r, left, right, top, bottom }
+}
+
+export function startOverlay(initial: Settings) {
+  let settings = initial
+  let shortcut = 'Alt+Shift+D'
+  const ac = new AbortController()
+  const on = { signal: ac.signal, capture: true, passive: true } as const
+
+  const host = document.createElement('resource-saver-overlay')
+  for (const [k, v] of HOST_STYLE) host.style.setProperty(k, v, 'important')
+  const root = host.attachShadow({ mode: 'closed' })
+  const style = document.createElement('style')
+  style.textContent = CSS
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.tabIndex = -1
+  button.hidden = true
+  const svgNS = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(svgNS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(svgNS, 'path')
+  svg.append(path)
+  button.append(svg)
+  const tip = document.createElement('div')
+  tip.className = 'tip'
+  tip.hidden = true
+  tip.setAttribute('aria-hidden', 'true')
+  const live = document.createElement('span')
+  live.className = 'sr'
+  live.setAttribute('role', 'status')
+  root.append(style, button, tip, live)
+  document.documentElement.append(host)
+
+  // Fetch the user's actual configured shortcut from the service worker (falls back to Alt+Shift+D).
+  void Promise.resolve(chrome.runtime.sendMessage({ type: 'getShortcut' } satisfies Msg))
+    .then((res) => {
+      if (typeof res === 'string') {
+        shortcut = res
+        if (focusMode && target) render()
+      }
+    })
+    .catch(() => {})
+
+  let target: Target | null = null
+  let focusMode = false
+  let x = -1
+  let y = -1
+  let dirty = false
+  let raf = 0
+  let idleTimer: ReturnType<typeof setInterval> | undefined
+  let lastTop = Number.NaN
+  let lastLeft = Number.NaN
+  const states = new Map<string, { state: JobState; error?: DownloadError | undefined }>()
+
+  function positionTip(top: number, left: number) {
+    if (tip.hidden) return
+    const vw = document.documentElement.clientWidth
+    const vh = document.documentElement.clientHeight
+    const tipW = tip.offsetWidth || 240
+    const tipH = tip.offsetHeight || 28
+    const tipTop = top + BTN + 6 + tipH <= vh ? top + BTN + 6 : Math.max(4, top - tipH - 6)
+    const alignedLeft = settings.position.endsWith('right') ? left + BTN - tipW : left
+    const tipLeft = Math.max(4, Math.min(alignedLeft, vw - tipW - 4))
+    tip.style.top = `${tipTop}px`
+    tip.style.left = `${tipLeft}px`
+  }
+
+  function render() {
+    if (!target) {
+      tip.hidden = true
+      return
+    }
+    const s = states.get(target.url)
+    const view: View = !s ? 'idle' : s.state === 'done' || s.state === 'failed' ? s.state : 'busy'
+    const label =
+      view === 'idle' ? 'Download image'
+      : view === 'busy' ? 'Downloading image…'
+      : view === 'done' ? 'Image downloaded'
+      : `Download failed: ${ERROR_TEXT[s?.error ?? 'unknown']}`
+    button.dataset.state = view
+    button.setAttribute('aria-label', label)
+    if (view === 'failed') button.setAttribute('aria-description', 'Click to retry download')
+    else if (view === 'done') button.setAttribute('aria-description', 'Click to download again')
+    else button.removeAttribute('aria-description')
+    if (view === 'busy') button.setAttribute('aria-busy', 'true')
+    else button.removeAttribute('aria-busy')
+    button.title = label
+    path.setAttribute('d', ICONS[view])
+
+    const focusHint = shortcut ? `Press ${shortcut} to download · Esc to hide` : 'Esc to hide'
+    const tipText =
+      view === 'failed' ? ERROR_TEXT[s?.error ?? 'unknown']
+      : focusMode && view === 'idle' ? focusHint
+      : ''
+    if (tipText) {
+      tip.textContent = tipText
+      tip.dataset.tone = view === 'failed' ? 'failed' : 'info'
+      tip.hidden = false
+      if (!Number.isNaN(lastTop) && !Number.isNaN(lastLeft)) positionTip(lastTop, lastLeft)
+    } else {
+      tip.hidden = true
+    }
+
+    if (view !== 'idle' && live.textContent !== label) live.textContent = label
+  }
+
+  const mo = new MutationObserver(() => {
+    if (target) schedule()
+  })
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (target) schedule() }) : null
+
+  function stopTracking() {
+    mo.disconnect()
+    ro?.disconnect()
+    if (idleTimer !== undefined) {
+      clearInterval(idleTimer)
+      idleTimer = undefined
+    }
+  }
+
+  function startTracking(el: Element) {
+    stopTracking()
+    mo.observe(document.documentElement, { childList: true, subtree: true })
+    ro?.observe(el)
+    // Low-frequency fallback for CSS/JS-driven carousels that transform without mutating DOM or scrolling.
+    idleTimer = setInterval(() => {
+      if (!target) return stopTracking()
+      if (!place()) setTarget(null)
+    }, IDLE_CHECK_MS)
+  }
+
+  function setTarget(t: Target | null) {
+    if (t?.el === target?.el && t?.url === target?.url) return
+    target = t
+    button.hidden = !t
+    if (!t) {
+      tip.hidden = true
+      lastTop = Number.NaN
+      lastLeft = Number.NaN
+      stopTracking()
+    } else {
+      if (!host.isConnected) document.documentElement.append(host) // page re-rendered <html> children
+      startTracking(t.el)
+    }
+    render()
+  }
+
+  /** Returns `'ok'` if placed unchanged, `'moved'` if position changed, or `'gone'` if invalid/hidden. */
+  function place(): 'ok' | 'moved' | 'gone' {
+    if (!target?.el.isConnected) return 'gone'
+    const vw = document.documentElement.clientWidth
+    const vh = document.documentElement.clientHeight
+    const { r, left: visLeft, right: visRight, top: visTop, bottom: visBottom } = visibleBounds(target.el, vw, vh)
+    const visW = visRight - visLeft
+    const visH = visBottom - visTop
+    if (!qualifies(r, settings.minSize) || visW < BTN || visH < BTN) return 'gone'
+
+    const insetX = Math.min(INSET, Math.max(0, Math.floor((visW - BTN) / 2)))
+    const insetY = Math.min(INSET, Math.max(0, Math.floor((visH - BTN) / 2)))
+    const pos = settings.position
+    const top = Math.round(pos.startsWith('top') ? visTop + insetY : visBottom - insetY - BTN)
+    const left = Math.round(pos.endsWith('right') ? visRight - insetX - BTN : visLeft + insetX)
+
+    if (top !== lastTop || left !== lastLeft) {
+      lastTop = top
+      lastLeft = left
+      button.style.top = `${top}px`
+      button.style.left = `${left}px`
+      positionTip(top, left)
+      return 'moved'
+    }
+    return 'ok'
+  }
+
+  /** Event-driven layout pass; only chains another rAF while the target is actively moving. */
+  function tick() {
+    raf = 0
+    if (dirty && !focusMode && x >= 0) {
+      dirty = false
+      const stack = document.elementsFromPoint(x, y)
+      if (stack[0] !== host) setTarget(pickTarget(stack, settings.minSize, location.href, host))
+    }
+    if (target) {
+      const status = place()
+      if (status === 'gone') setTarget(null)
+      else if (status === 'moved') raf = requestAnimationFrame(tick)
+    }
+  }
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(tick)
+  }
+
+  document.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') return
+    x = e.clientX
+    y = e.clientY
+    dirty = true
+    if (focusMode) {
+      focusMode = false
+      render()
+    }
+    schedule()
+  }, on)
+  // Only a real exit from the window (relatedTarget null). Chrome also fires pointerleave on <html> when the
+  // pointer enters our shadow host, which would hide the button just as the user reaches it.
+  document.documentElement.addEventListener('pointerleave', (e) => {
+    if (!focusMode && e.relatedTarget === null) setTarget(null)
+  }, on)
+  addEventListener('scroll', () => {
+    dirty = true
+    schedule()
+  }, on)
+  addEventListener('resize', () => {
+    lastTop = Number.NaN
+    lastLeft = Number.NaN
+    if (target) schedule()
+  }, on)
+  document.addEventListener('focusin', (e) => {
+    if (e.target === host) return
+    const t = e.target instanceof Element ? focusTarget(e.target, settings.minSize, location.href) : null
+    if (t) {
+      focusMode = true
+      setTarget(t)
+      render()
+      schedule()
+    }
+  }, on)
+  document.addEventListener('focusout', (e) => {
+    if (focusMode && e.relatedTarget !== host) {
+      focusMode = false
+      setTarget(null)
+    }
+  }, on)
+  const reset = () => {
+    focusMode = false
+    setTarget(null)
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && target) reset()
+  }, on)
+  addEventListener('popstate', reset, on)
+  ;(globalThis as { navigation?: EventTarget }).navigation?.addEventListener('navigatesuccess', reset, on)
+
+  // Our button is not inside the page's link, so it can't activate it; stopping propagation keeps
+  // page-level delegated handlers (lightboxes, drag, shortcuts) from seeing our clicks either.
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'keydown', 'keyup']) {
+    button.addEventListener(type, (e) => {
+      if (type === 'keydown' && (e as KeyboardEvent).key === 'Escape') {
+        reset()
+        return
+      }
+      e.stopPropagation()
+      if (type !== 'keydown' && type !== 'keyup') e.preventDefault()
+      if (type === 'click') download()
+    }, { signal: ac.signal })
+  }
+
+  function download(): boolean {
+    if (!target) return false
+    const url = bestImageUrl(target.el) ?? target.url // re-read: recycled nodes may have a new src
+    const t = target
+    t.url = url
+    const prev = states.get(url)?.state
+    if (prev === 'queued' || prev === 'downloading') return true
+    states.set(url, { state: 'queued' })
+    render()
+    requestDownload(url).catch(() => onJobUpdate({ url, state: 'failed', error: 'unknown' }))
+    return true
+  }
+
+  function onJobUpdate(m: { url: string; state: JobState; error?: DownloadError | undefined }) {
+    states.set(m.url, { state: m.state, error: m.error })
+    if (target?.url === m.url) render()
+  }
+
+  return {
+    update(s: Settings) {
+      settings = s
+      lastTop = Number.NaN
+      lastLeft = Number.NaN
+      if (target && place() === 'gone') setTarget(null)
+    },
+    stop() {
+      ac.abort()
+      cancelAnimationFrame(raf)
+      stopTracking()
+      host.remove()
+    },
+    download,
+    onJobUpdate,
+  }
+}
+
+export type Overlay = ReturnType<typeof startOverlay>

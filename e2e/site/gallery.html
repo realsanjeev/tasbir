@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+  <title>E2E Gallery</title>
+  <style>
+    body { font-family: sans-serif; margin: 20px; }
+    .big { width: 300px; height: 200px; display: block; margin: 0 0 24px; }
+    #bg { width: 320px; height: 180px; background: url('/img/background.png') center / cover; margin-bottom: 24px; }
+    #spacer { height: 1400px; }
+  </style>
+</head>
+<body>
+  <h1>Gallery</h1>
+  <img id="plain" class="big" src="/img/plain.png" alt="plain">
+  <a id="link" href="/linked-target.html"><img id="linked" class="big" src="/img/linked.png" alt="linked"></a>
+  <div id="bg" role="img" aria-label="background"></div>
+  <img id="icon" src="/img/icon.png" width="24" height="24" alt="icon">
+  <a href="/files/report.pdf">Report (PDF)</a>
+  <a href="/files/export" download>Export</a>
+  <div id="spacer"></div>
+  <img id="lazy" class="big" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/img/lazy.png" alt="lazy">
+  <script>
+    // Typical lazy-loader: swap data-src in when the image scrolls into view.
+    new IntersectionObserver((entries, io) => {
+      for (const e of entries) if (e.isIntersecting) { e.target.src = e.target.dataset.src; io.unobserve(e.target) }
+    }).observe(document.getElementById('lazy'))
+  </script>
+</body>
+</html>

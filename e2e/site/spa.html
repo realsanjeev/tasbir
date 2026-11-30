@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+  <title>SPA</title>
+  <style>img { width: 300px; height: 200px; display: block; }</style>
+</head>
+<body>
+  <nav><a id="to-b" href="/spa/b">Route B</a></nav>
+  <main id="view"><img id="route-a" src="/img/route-a.png" alt=""></main>
+  <script>
+    // Client-side router: pushState + replace the view (old nodes are discarded, like React/Vue).
+    document.getElementById('to-b').addEventListener('click', (e) => {
+      e.preventDefault()
+      history.pushState({}, '', '/spa/b')
+      const view = document.getElementById('view')
+      view.replaceChildren()
+      const img = document.createElement('img')
+      img.id = 'route-b'
+      img.src = '/img/route-b.png'
+      view.append(img)
+    })
+  </script>
+</body>
+</html>

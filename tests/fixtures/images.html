@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+  <title>Gallery</title>
+  <meta property="og:image" content="/og.jpg">
+</head>
+<body>
+  <img id="plain" src="/img/plain.jpg" width="400" height="300">
+  <img id="srcset" src="/img/s-small.jpg" srcset="/img/s-480.jpg 480w, /img/s-1600.jpg 1600w" width="400" height="300">
+  <picture>
+    <source type="image/avif" srcset="/img/p-800.avif 800w, /img/p-2000.avif 2000w">
+    <img id="pic" src="/img/p-fallback.jpg" width="400" height="300">
+  </picture>
+  <img id="lazy" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/img/lazy.jpg" width="400" height="300">
+  <img id="lazyset" data-srcset="/img/ls-300.jpg 300w, /img/ls-1200.jpg 1200w" width="400" height="300">
+  <img id="zoom" src="/img/thumb.jpg" data-zoom-image="/img/zoom-full.jpg" width="400" height="300">
+  <a href="/img/linked-full.jpg"><img id="linked" src="/img/linked-thumb.jpg" width="400" height="300"></a>
+  <div id="bg" style="background-image: url('/img/bg.jpg'); width: 500px; height: 300px"></div>
+  <img id="pixel" src="/track.gif" width="1" height="1">
+  <img id="icon" src="/icon.png" width="16" height="16">
+  <img id="dupe" src="/img/plain.jpg#again" width="400" height="300">
+  <img id="blob" src="blob:http://localhost:3000/abc" width="400" height="300">
+  <a href="/img/standalone.png">standalone image link</a>
+</body>
+</html>

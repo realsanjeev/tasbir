@@ -1,0 +1,226 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { focusTarget, pickTarget, qualifies, startOverlay } from '../src/content/overlay'
+import { DEFAULT_SETTINGS } from '../src/shared/types'
+import { flush, installChrome, type ChromeMock } from './chrome'
+
+const PAGE = 'http://localhost:3000/'
+
+function sized<T extends Element>(el: T, width: number, height: number, left = 10, top = 10): T {
+  el.getBoundingClientRect = () => ({ width, height, left, top, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+  return el
+}
+const img = (src: string, w = 400, h = 300) => {
+  const i = document.createElement('img')
+  i.src = src
+  document.body.append(i)
+  return sized(i, w, h)
+}
+
+beforeEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('size threshold', () => {
+  it('requires both rendered sides to reach the minimum', () => {
+    expect(qualifies({ width: 100, height: 100 }, 100)).toBe(true)
+    expect(qualifies({ width: 99.9, height: 400 }, 100)).toBe(false)
+    expect(qualifies({ width: 400, height: 99 }, 100)).toBe(false)
+    expect(qualifies({ width: 0, height: 0 }, 100)).toBe(false)
+  })
+})
+
+describe('target selection', () => {
+  it('looks through transparent overlay elements to the image underneath', () => {
+    const cover = sized(document.createElement('div'), 400, 300)
+    const i = img('/photo.jpg')
+    expect(pickTarget([cover, i, document.body], 100, PAGE)).toEqual({ el: i, url: `${PAGE}photo.jpg` })
+  })
+
+  it('ignores small images (icons, avatars, pixels)', () => {
+    expect(pickTarget([img('/avatar.png', 48, 48)], 100, PAGE)).toBeNull()
+    expect(pickTarget([img('/pixel.gif', 1, 1)], 1.5, PAGE)).toBeNull()
+  })
+
+  it('anchors to elements with CSS background images', () => {
+    const d = sized(document.createElement('div'), 600, 200)
+    d.style.backgroundImage = 'url("/hero.webp")'
+    document.body.append(d)
+    expect(pickTarget([d], 100, PAGE)?.url).toBe(`${PAGE}hero.webp`)
+  })
+
+  it('uses the lazy/hi-res source', () => {
+    const i = img('data:image/gif;base64,R0lGODlhAQABAAAAACw=')
+    i.setAttribute('data-src', '/real.jpg')
+    expect(pickTarget([i], 100, PAGE)?.url).toBe(`${PAGE}real.jpg`)
+  })
+
+  it('skips restricted resources and our own host', () => {
+    const r = img('https://read.everand.com/img/1.jpg')
+    expect(pickTarget([r], 100, PAGE)).toBeNull()
+    const i = img('/a.jpg')
+    expect(pickTarget([i], 100, PAGE, i)).toBeNull()
+  })
+
+  it('focus on a link selects the image inside it; body focus selects nothing', () => {
+    const a = document.createElement('a')
+    a.href = '/page'
+    document.body.append(a)
+    const i = sized(document.createElement('img'), 300, 300)
+    i.src = '/inside.jpg'
+    a.append(i)
+    sized(a, 300, 20)
+    expect(focusTarget(a, 100, PAGE)?.el).toBe(i)
+    expect(focusTarget(document.body, 100, PAGE)).toBeNull()
+  })
+})
+
+describe('overlay button', () => {
+  let c: ChromeMock
+  let root: ShadowRoot
+  let stop: () => void
+
+  beforeEach(() => {
+    c = installChrome()
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1024, configurable: true })
+    Object.defineProperty(document.documentElement, 'clientHeight', { value: 768, configurable: true })
+    const spy = vi.spyOn(HTMLElement.prototype, 'attachShadow')
+    const ov = startOverlay({ ...DEFAULT_SETTINGS, sites: {} })
+    stop = ov.stop
+    root = spy.mock.results[0]!.value as ShadowRoot
+    spy.mockRestore()
+    Object.assign(window, { __ov: ov })
+  })
+  afterEach(() => stop())
+
+  const hover = async (stack: Element[]) => {
+    document.elementsFromPoint = () => stack
+    document.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }))
+    await new Promise((r) => requestAnimationFrame(r))
+  }
+
+  it('shows a labelled button on hover, downloads via the shared pipeline, and reports failures', async () => {
+    const button = root.querySelector('button')!
+    expect(button.hidden).toBe(true)
+    const i = img('/big.jpg')
+    await hover([i])
+    expect(button.hidden).toBe(false)
+    expect(button.getAttribute('aria-label')).toBe('Download image')
+    expect(button.style.left).toBe(`${10 + 400 - 8 - 32}px`) // top-right corner
+
+    const pageClick = vi.fn()
+    document.addEventListener('click', pageClick)
+    button.click()
+    expect(pageClick).not.toHaveBeenCalled()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download', origin: 'overlay',
+      items: [{ url: `${PAGE}big.jpg`, kind: 'image', filename: 'big.jpg', pageUrl: PAGE }],
+    })
+    expect(button.dataset.state).toBe('busy')
+
+    const ov = (window as unknown as { __ov: ReturnType<typeof startOverlay> }).__ov
+    ov.onJobUpdate({ url: `${PAGE}big.jpg`, state: 'failed', error: 'expired' })
+    expect(button.dataset.state).toBe('failed')
+    expect(button.title).toBe('Download failed: Link expired')
+    ov.onJobUpdate({ url: `${PAGE}big.jpg`, state: 'done' })
+    expect(button.getAttribute('aria-label')).toBe('Image downloaded')
+  })
+
+  it('hides when the pointer moves to a non-image or the target is removed', async () => {
+    const button = root.querySelector('button')!
+    const i = img('/big.jpg')
+    await hover([i])
+    expect(button.hidden).toBe(false)
+    await hover([document.body])
+    expect(button.hidden).toBe(true)
+    await hover([i])
+    i.remove()
+    await new Promise((r) => requestAnimationFrame(r))
+    expect(button.hidden).toBe(true)
+  })
+
+  it('stays put while the pointer is over the button itself', async () => {
+    const button = root.querySelector('button')!
+    await hover([img('/big.jpg')])
+    await hover([document.querySelector('resource-saver-overlay')!])
+    expect(button.hidden).toBe(false)
+    await flush(1)
+  })
+
+  it('dismisses on Escape, shows visible error tooltip on failure, and stays within partially visible images', async () => {
+    const button = root.querySelector('button')!
+    const tip = root.querySelector<HTMLDivElement>('.tip')!
+    const partial = sized(img('/partial.jpg', 400, 300), 400, 300, 10, -264) // only 36px visible at top
+    await hover([partial])
+    expect(button.hidden).toBe(false)
+    const top = Number.parseInt(button.style.top, 10)
+    expect(top).toBeGreaterThanOrEqual(0)
+    expect(top + 32).toBeLessThanOrEqual(36)
+
+    const ov = (window as unknown as { __ov: ReturnType<typeof startOverlay> }).__ov
+    ov.onJobUpdate({ url: `${PAGE}partial.jpg`, state: 'failed', error: 'forbidden' })
+    expect(tip.hidden).toBe(false)
+    expect(tip.textContent).toBe('Access denied (403)')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(button.hidden).toBe(true)
+    expect(tip.hidden).toBe(true)
+  })
+
+  it('uses the configured shortcut in focus mode, keeps button out of tab order, and clips to overflow-hidden ancestors', async () => {
+    stop()
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'getShortcut') return 'Ctrl+Shift+S'
+      return true
+    }) as never)
+    const spy = vi.spyOn(HTMLElement.prototype, 'attachShadow')
+    const ov = startOverlay({ ...DEFAULT_SETTINGS, sites: {} })
+    stop = ov.stop
+    const r2 = spy.mock.results[0]!.value as ShadowRoot
+    spy.mockRestore()
+    await flush(2)
+
+    const button = r2.querySelector('button')!
+    const tip = r2.querySelector<HTMLDivElement>('.tip')!
+    expect(button.tabIndex).toBe(-1)
+
+    const container = sized(document.createElement('div'), 200, 200, 100, 100)
+    container.style.overflow = 'hidden'
+    const link = document.createElement('a')
+    link.href = '/x'
+    const i = sized(document.createElement('img'), 300, 300, 100, 100)
+    i.src = '/inside.jpg'
+    link.append(i)
+    container.append(link)
+    document.body.append(container)
+
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await new Promise((r) => requestAnimationFrame(r))
+    expect(button.hidden).toBe(false)
+    expect(tip.hidden).toBe(false)
+    expect(tip.textContent).toBe('Press Ctrl+Shift+S to download · Esc to hide')
+    // Button is clamped inside the 200px overflow-hidden container (right edge = 300, not 400).
+    expect(Number.parseInt(button.style.left, 10) + 32).toBeLessThanOrEqual(300)
+  })
+})
+
+describe('overlay regressions', () => {
+  it('keeps the button when the pointer moves from the image onto it (pointerleave with a relatedTarget)', async () => {
+    installChrome()
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1024, configurable: true })
+    Object.defineProperty(document.documentElement, 'clientHeight', { value: 768, configurable: true })
+    const spy = vi.spyOn(HTMLElement.prototype, 'attachShadow')
+    const ov = startOverlay({ ...DEFAULT_SETTINGS, sites: {} })
+    const button = (spy.mock.results[0]!.value as ShadowRoot).querySelector('button')!
+    spy.mockRestore()
+    const i = img('/big.jpg')
+    document.elementsFromPoint = () => [i]
+    document.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }))
+    await new Promise((r) => requestAnimationFrame(r))
+    const host = document.querySelector('resource-saver-overlay')!
+    document.documentElement.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: host }))
+    expect(button.hidden).toBe(false)
+    document.documentElement.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: null }))
+    expect(button.hidden).toBe(true)
+    ov.stop()
+  })
+})

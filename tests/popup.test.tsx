@@ -1,0 +1,368 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { App, fileType, formatBytes } from '../src/popup/App'
+import type { ScanResult } from '../src/shared/types'
+import { flush, installChrome, type ChromeMock } from './chrome'
+
+let c: ChromeMock
+let root: Root
+let el: HTMLDivElement
+
+async function renderWith(result: ScanResult) {
+  c = installChrome()
+  c.tabs.query.mockResolvedValue([{ id: 5 }] as never)
+  c.tabs.sendMessage.mockResolvedValue(result as never)
+  vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('cors'))))
+  el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+  await act(async () => {
+    root.render(<App />)
+    await flush()
+  })
+}
+
+beforeEach(() => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+})
+afterEach(() => {
+  act(() => root.unmount())
+  el.remove()
+})
+
+const page = { url: 'https://example.com/gallery', title: 'Gallery' }
+
+describe('popup', () => {
+  it('lists images with counts and metadata, and downloads selected items through the service worker', async () => {
+    await renderWith({
+      page,
+      classification: null,
+      resources: [
+        { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 800, height: 600 },
+        { url: 'https://example.com/b.png', kind: 'image', filename: 'b.png' },
+        { url: 'https://example.com/r.pdf', kind: 'document', filename: 'r.pdf' },
+      ],
+    })
+    expect(el.textContent).toContain('Images (2)')
+    expect(el.textContent).toContain('Documents (1)')
+    expect(el.textContent).toContain('JPG · 800×600')
+    expect(c.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 5 }, files: ['content.js'] })
+
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Download a.jpg"]')!.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download', origin: 'popup',
+      items: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', pageUrl: page.url }],
+    })
+  })
+
+  it('shows the Scribd restriction message and official link, with no download controls', async () => {
+    await renderWith({
+      page: { url: 'https://www.scribd.com/document/1/x', title: 'x' },
+      classification: { site: 'scribd', cls: 'protected', title: 'Sample', officialUrl: 'https://www.scribd.com/document/1/x', message: 'The uploader has disabled downloads.' },
+      resources: [],
+    })
+    expect(el.textContent).toContain('The uploader has disabled downloads.')
+    expect(el.querySelector('a[href="https://www.scribd.com/document/1/x"]')).not.toBeNull()
+    expect(el.querySelector('[aria-label^="Download"]')).toBeNull()
+    expect(el.textContent).not.toContain('Download all')
+    expect(el.textContent).not.toContain('Show Scribd’s Download button')
+  })
+
+  it('offers the official Download button only for the downloadable class', async () => {
+    await renderWith({
+      page: { url: 'https://www.scribd.com/document/1/x', title: 'x' },
+      classification: { site: 'scribd', cls: 'downloadable', title: 'Sample', officialUrl: 'https://www.scribd.com/document/1/x', message: 'm' },
+      resources: [],
+    })
+    expect(el.textContent).toContain('Show Scribd’s Download button')
+  })
+
+  it('lists the public page images of a classified Scribd page and downloads them without a login', async () => {
+    await renderWith({
+      page: { url: 'https://www.scribd.com/document/1/x', title: 'x' },
+      classification: { site: 'scribd', cls: 'auth', title: 'Sample', officialUrl: 'https://www.scribd.com/document/1/x', message: 'Sign in to Scribd.' },
+      resources: [{ url: 'https://screenshots.scribd.com/Scribd/252_100_85/326/1/1.jpeg', kind: 'image', filename: 'Sample-1.jpeg' }],
+    })
+    expect(el.textContent).toContain('Sign in to Scribd.')
+    expect(el.textContent).toContain('Sample-1.jpeg')
+    expect(el.textContent).toContain('no account needed')
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label^="Download"]')!.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download', origin: 'popup',
+      items: [{ url: 'https://screenshots.scribd.com/Scribd/252_100_85/326/1/1.jpeg', kind: 'image', filename: 'Sample-1.jpeg', pageUrl: 'https://www.scribd.com/document/1/x' }],
+    })
+  })
+
+  it('explains pages that cannot be scanned and clears stale results', async () => {
+    await renderWith({
+      page,
+      classification: null,
+      resources: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 800, height: 600 }],
+    })
+    expect(el.textContent).toContain('a.jpg')
+    c.scripting.executeScript.mockRejectedValue(new Error('Cannot access a chrome:// URL'))
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('header button')!.click()
+      await flush()
+    })
+    expect(el.textContent).toContain('can’t be scanned')
+    expect(el.textContent).not.toContain('a.jpg')
+  })
+
+  it('supports keyboard tab navigation and links tabs to tabpanel', async () => {
+    await renderWith({ page, classification: null, resources: [] })
+    const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs[0]!.getAttribute('aria-controls')).toBe('panel-image')
+    expect(el.querySelector('[role="tabpanel"]')?.getAttribute('aria-labelledby')).toBe('tab-image')
+
+    await act(async () => {
+      tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    })
+    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true')
+    expect(el.querySelector('[role="tabpanel"]')?.id).toBe('panel-document')
+
+    await act(async () => {
+      tabs[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    })
+    expect(tabs[3]!.getAttribute('aria-selected')).toBe('true')
+    expect(el.querySelector('[role="tabpanel"]')?.id).toBe('panel-settings')
+  })
+
+  it('sets indeterminate on Select all for partial selection', async () => {
+    await renderWith({
+      page,
+      classification: null,
+      resources: [
+        { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg' },
+        { url: 'https://example.com/b.jpg', kind: 'image', filename: 'b.jpg' },
+      ],
+    })
+    const selectAll = el.querySelector<HTMLInputElement>('.bulk input[type="checkbox"]')!
+    const firstRow = el.querySelector<HTMLInputElement>('[aria-label="Select a.jpg"]')!
+    expect(selectAll.indeterminate).toBe(false)
+    await act(async () => firstRow.click())
+    expect(selectAll.indeterminate).toBe(true)
+    expect(selectAll.checked).toBe(false)
+  })
+
+  it('allows typing multi-digit minimum image size, validates out-of-range input, and saves subfolder on Enter', async () => {
+    await renderWith({ page, classification: null, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+
+    const minInput = el.querySelector<HTMLInputElement>('input[type="number"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(minInput, '2')
+      minInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(minInput.value).toBe('2')
+    expect(minInput.getAttribute('aria-invalid')).toBe('true')
+    expect(el.textContent).toContain('between 32 and 2000')
+
+    await act(async () => {
+      setter.call(minInput, '250')
+      minInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+    })
+    expect(minInput.getAttribute('aria-invalid')).toBe('false')
+    expect(c.storage.sync._data().settings).toMatchObject({ minSize: 250 })
+
+    const folderInput = el.querySelector<HTMLInputElement>('input[type="text"]')!
+    await act(async () => {
+      setter.call(folderInput, 'MyPhotos')
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      folderInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await flush()
+    })
+    expect(c.storage.sync._data().settings).toMatchObject({ folder: 'MyPhotos' })
+  })
+
+  it('requires confirmation to clear history and allows retrying failed downloads', async () => {
+    await renderWith({ page, classification: null, resources: [] })
+    await act(async () => {
+      await c.storage.local.set({
+        history: [
+          {
+            id: 'h1',
+            url: 'https://example.com/fail.jpg',
+            kind: 'image',
+            filename: 'fail.jpg',
+            pageUrl: 'https://example.com/gallery',
+            origin: 'popup',
+            state: 'failed',
+            error: 'network',
+            time: Date.now(),
+          },
+        ],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+
+    const retry = el.querySelector<HTMLButtonElement>('[aria-label="Retry downloading fail.jpg"]')!
+    await act(async () => retry.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download',
+      origin: 'popup',
+      items: [{ url: 'https://example.com/fail.jpg', kind: 'image', filename: 'fail.jpg', pageUrl: 'https://example.com/gallery' }],
+    })
+
+    const clearBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Clear history')!
+    await act(async () => clearBtn.click())
+    expect(el.textContent).toContain('Confirm clear')
+    expect((c.storage.local._data().history as unknown[]).length).toBe(1)
+
+    const confirmBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Confirm clear')!
+    await act(async () => {
+      confirmBtn.click()
+      await flush()
+    })
+    expect((c.storage.local._data().history as unknown[]).length).toBe(0)
+  })
+
+  it('avoids nested labelable progress elements and avoids per-row live regions', async () => {
+    await renderWith({
+      page,
+      classification: null,
+      resources: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg' }],
+    })
+    await act(async () => {
+      await c.storage.session.set({
+        jobs: [{
+          id: 'j1',
+          url: 'https://example.com/a.jpg',
+          kind: 'image',
+          filename: 'a.jpg',
+          pageUrl: page.url,
+          origin: 'popup',
+          state: 'downloading',
+          downloadId: 1,
+          time: Date.now(),
+        }],
+      })
+      c.downloads._items.set(1, { id: 1, bytesReceived: 50, totalBytes: 100 } as unknown as chrome.downloads.DownloadItem)
+      await flush()
+    })
+    expect(el.querySelector('label progress')).toBeNull()
+    expect(el.querySelectorAll('.status[role="status"]')).toHaveLength(0)
+    expect(el.querySelector<HTMLButtonElement>('[aria-label="Downloading a.jpg"]')?.disabled).toBe(true)
+    expect(el.querySelector('#tab-history .tab-badge')?.textContent).toBe('1')
+  })
+
+  it('shows active jobs in History, disables Retry while retrying, and moves focus on Clear history', async () => {
+    await renderWith({ page, classification: null, resources: [] })
+    await act(async () => {
+      await c.storage.session.set({
+        jobs: [{
+          id: 'active1',
+          url: 'https://example.com/live.jpg',
+          kind: 'image',
+          filename: 'live.jpg',
+          pageUrl: page.url,
+          origin: 'popup',
+          state: 'downloading',
+          time: Date.now(),
+        }],
+      })
+      await c.storage.local.set({
+        history: [{
+          id: 'h1',
+          url: 'https://example.com/fail.jpg',
+          kind: 'image',
+          filename: 'fail.jpg',
+          pageUrl: page.url,
+          origin: 'popup',
+          state: 'failed',
+          error: 'network',
+          time: Date.now(),
+        }],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    expect(el.textContent).toContain('In progress (1)')
+    expect(el.textContent).toContain('live.jpg')
+    expect(el.textContent).toContain('1 recent download')
+    expect(el.textContent).not.toContain('1 recent downloads')
+
+    const retry = el.querySelector<HTMLButtonElement>('[aria-label="Retry downloading fail.jpg"]')!
+    await act(async () => retry.click())
+    expect(retry.disabled).toBe(true)
+    expect(retry.textContent).toBe('Retrying…')
+
+    const clearBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Clear history')!
+    await act(async () => clearBtn.click())
+    const cancelBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')!
+    expect(document.activeElement).toBe(cancelBtn)
+  })
+
+  it('retains invalid minSize error on blur with a Reset control and previews sanitized subfolder', async () => {
+    await renderWith({ page, classification: null, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+
+    const minInput = el.querySelector<HTMLInputElement>('input[type="number"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(minInput, '10')
+      minInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => minInput.dispatchEvent(new FocusEvent('blur', { bubbles: true })))
+    expect(minInput.value).toBe('10')
+    expect(minInput.getAttribute('aria-invalid')).toBe('true')
+    const resetBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Reset')!
+    await act(async () => resetBtn.click())
+    expect(minInput.value).toBe('100')
+    expect(minInput.getAttribute('aria-invalid')).toBe('false')
+
+    const folderInput = el.querySelector<HTMLInputElement>('input[type="text"]')!
+    await act(async () => {
+      setter.call(folderInput, '../My:Pics')
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(el.textContent).toContain('Saves to Downloads/My_Pics')
+  })
+
+  it('links disabled per-site toggle to Settings and filters resources by query', async () => {
+    await renderWith({
+      page,
+      classification: null,
+      resources: [
+        { url: 'https://example.com/cat.png', kind: 'image', filename: 'cat.png' },
+        { url: 'https://example.com/dog.jpg', kind: 'image', filename: 'dog.jpg' },
+      ],
+    })
+    await act(async () => {
+      await c.storage.sync.set({ settings: { overlay: false } })
+      await flush()
+    })
+    const siteCheckbox = el.querySelector<HTMLInputElement>('.site-toggle input[type="checkbox"]')!
+    expect(siteCheckbox.disabled).toBe(true)
+    expect(siteCheckbox.checked).toBe(false)
+
+    const filterInput = el.querySelector<HTMLInputElement>('input[type="search"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(filterInput, 'cat')
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(el.textContent).toContain('cat.png')
+    expect(el.textContent).not.toContain('dog.jpg')
+
+    const openSettings = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Open Settings')!
+    await act(async () => openSettings.click())
+    expect(el.querySelector('#tab-settings')?.getAttribute('aria-selected')).toBe('true')
+  })
+})
+
+describe('formatting', () => {
+  it('formats sizes and types', () => {
+    expect(formatBytes(undefined)).toBe('')
+    expect(formatBytes(512)).toBe('512 B')
+    expect(formatBytes(1536)).toBe('1.5 KB')
+    expect(fileType({ url: 'data:image/svg+xml,<svg/>', kind: 'image', filename: 'x' })).toBe('SVG')
+    expect(fileType({ url: 'https://a/x', kind: 'document', filename: 'x' })).toBe('FILE')
+  })
+})
