@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { isMsg } from '../src/shared/types'
 import {
-  ensureExt, filenameFromUrl, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl, parseSrcset, pickLargest, sanitizeFilename,
+  compareImageQuality, ensureExt, filenameFromUrl, imageAssetKey, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl,
+  parseImageVariant, parseSrcset, sanitizeFilename,
 } from '../src/shared/url'
 
 const base = 'https://example.com/dir/page.html'
@@ -22,20 +23,22 @@ describe('normalizeUrl', () => {
 })
 
 describe('srcset', () => {
-  it('parses w and x descriptors and picks the largest', () => {
+  const best = (s: string) => parseSrcset(s).toSorted((a, b) => b.score - a.score)[0]?.url
+
+  it('parses w and x descriptors and scores the largest highest', () => {
     expect(parseSrcset('a.jpg 480w, b.jpg 1080w,c.jpg 800w')).toEqual([
       { url: 'a.jpg', score: 480 }, { url: 'b.jpg', score: 1080 }, { url: 'c.jpg', score: 800 },
     ])
-    expect(pickLargest('a.jpg, b.jpg 2x, c.jpg 1.5x')).toBe('b.jpg')
+    expect(best('a.jpg, b.jpg 2x, c.jpg 1.5x')).toBe('b.jpg')
   })
   it('keeps commas inside URLs (CDN transforms)', () => {
-    expect(pickLargest('https://cdn.x/w_200,h_100/a.jpg 200w, https://cdn.x/w_900,h_450/a.jpg 900w')).toBe('https://cdn.x/w_900,h_450/a.jpg')
+    expect(best('https://cdn.x/w_200,h_100/a.jpg 200w, https://cdn.x/w_900,h_450/a.jpg 900w')).toBe('https://cdn.x/w_900,h_450/a.jpg')
   })
   it('tolerates malformed input', () => {
     expect(parseSrcset('  ,, ')).toEqual([])
-    expect(pickLargest('only.jpg')).toBe('only.jpg')
+    expect(best('only.jpg')).toBe('only.jpg')
     // Per the HTML spec a URL runs to whitespace, so this is ONE candidate.
-    expect(pickLargest('a.jpg,b.jpg 2x')).toBe('a.jpg,b.jpg')
+    expect(best('a.jpg,b.jpg 2x')).toBe('a.jpg,b.jpg')
   })
 })
 
@@ -59,6 +62,8 @@ describe('filenames', () => {
     expect(ensureExt('photo', 'image/svg+xml; charset=utf-8')).toBe('photo.svg')
     expect(ensureExt('photo.png', 'image/jpeg')).toBe('photo.png')
     expect(ensureExt('report', 'application/pdf')).toBe('report.pdf')
+    expect(ensureExt('clip', 'video/mp4')).toBe('clip.mp4')
+    expect(ensureExt('clip', 'video/webm')).toBe('clip.webm')
     expect(ensureExt('blob', undefined)).toBe('blob')
   })
 })
@@ -69,6 +74,8 @@ describe('MIME validation', () => {
     expect(mimeMatches('document', 'text/html')).toBe(false)
     expect(mimeMatches('image', 'application/pdf')).toBe(false)
     expect(mimeMatches('image', 'image/webp')).toBe(true)
+    expect(mimeMatches('image', 'video/mp4')).toBe(true)
+    expect(mimeMatches('image', 'video/webm')).toBe(true)
     expect(mimeMatches('image', 'application/octet-stream')).toBe(true)
     expect(mimeMatches('document', 'application/pdf')).toBe(true)
     expect(mimeMatches('image', undefined)).toBe(true)
@@ -99,5 +106,140 @@ describe('isMsg', () => {
     expect(isMsg({ type: 'download', origin: 'evil', items: [] })).toBe(false)
     expect(isMsg({ type: 'nope' })).toBe(false)
     expect(isMsg(null)).toBe(false)
+  })
+})
+
+describe('image variant canonicalization and quality ranking', () => {
+  const rank = (url: string, extra: { actualWidth?: number; actualHeight?: number; srcsetWidth?: number } = {}) => ({
+    url,
+    variant: parseImageVariant(url),
+    ...extra,
+  })
+
+  it('produces the same canonical key for resized/re-encoded variants of the same image', () => {
+    // Query resizers (Unsplash, Shopify, Imgix, Twitter)
+    expect(imageAssetKey('https://cdn.example.com/photo.jpg?w=300&q=70&fm=webp')).toBe(
+      imageAssetKey('https://cdn.example.com/photo.jpg?w=1600&q=95&fm=jpg'),
+    )
+    expect(imageAssetKey('https://shop.example.com/p.jpg?v=123&width=300')).toBe(
+      imageAssetKey('https://shop.example.com/p.jpg?v=123&width=1600'),
+    )
+    expect(imageAssetKey('https://pbs.twimg.com/media/Abc123?format=webp&name=small')).toBe(
+      imageAssetKey('https://pbs.twimg.com/media/Abc123?format=jpg&name=orig'),
+    )
+
+    // Next.js / Cloudflare / WordPress Photon proxies
+    expect(imageAssetKey('https://site.com/_next/image?url=%2Fhero.jpg&w=384&q=75')).toBe(
+      imageAssetKey('https://site.com/hero.jpg'),
+    )
+    expect(imageAssetKey('https://site.com/cdn-cgi/image/width=400,quality=80/img/hero.jpg')).toBe(
+      imageAssetKey('https://site.com/img/hero.jpg'),
+    )
+    expect(imageAssetKey('https://i0.wp.com/site.com/wp-content/hero.jpg?resize=300,200')).toBe(
+      imageAssetKey('https://site.com/wp-content/hero.jpg'),
+    )
+
+    // Path transforms (Cloudinary, ImageKit, Wikimedia, Google CDN)
+    expect(imageAssetKey('https://res.cloudinary.com/demo/image/upload/c_fill,w_400,q_auto/v1/cat.jpg')).toBe(
+      imageAssetKey('https://res.cloudinary.com/demo/image/upload/v1/cat.jpg'),
+    )
+    expect(imageAssetKey('https://ik.imagekit.io/demo/tr:w-400,h-300/cat.jpg')).toBe(
+      imageAssetKey('https://ik.imagekit.io/demo/tr:w-1600/cat.jpg'),
+    )
+    expect(imageAssetKey('https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Cat.jpg/320px-Cat.jpg')).toBe(
+      imageAssetKey('https://upload.wikimedia.org/wikipedia/commons/a/ab/Cat.jpg'),
+    )
+    expect(imageAssetKey('https://lh3.googleusercontent.com/abc123=w400-h300')).toBe(
+      imageAssetKey('https://lh3.googleusercontent.com/abc123=s0'),
+    )
+
+    // Filename suffixes (WordPress WxH, width, named size, retina @2x, Amazon)
+    expect(imageAssetKey('https://example.com/photo-300x200.jpg')).toBe(imageAssetKey('https://example.com/photo.jpg'))
+    expect(imageAssetKey('https://example.com/banner-800w.webp')).toBe(imageAssetKey('https://example.com/banner-1600w.jpg'))
+    expect(imageAssetKey('https://example.com/shot_thumb.jpg')).toBe(imageAssetKey('https://example.com/shot_large.jpg'))
+    expect(imageAssetKey('https://example.com/icon.png')).toBe(imageAssetKey('https://example.com/icon@2x.png'))
+    expect(imageAssetKey('https://m.media-amazon.com/images/I/61abc._SX300_.jpg')).toBe(
+      imageAssetKey('https://m.media-amazon.com/images/I/61abc._AC_SL1500_.jpg'),
+    )
+  })
+
+  it('keeps genuinely different images distinct', () => {
+    expect(imageAssetKey('https://example.com/img.php?id=1')).not.toBe(imageAssetKey('https://example.com/img.php?id=2'))
+    expect(imageAssetKey('https://example.com/img.php?name=cat.jpg')).not.toBe(imageAssetKey('https://example.com/img.php?name=dog.jpg'))
+    expect(imageAssetKey('https://example.com/file?token=aaa')).not.toBe(imageAssetKey('https://example.com/file?token=bbb'))
+    expect(imageAssetKey('https://example.com/page-1.jpg')).not.toBe(imageAssetKey('https://example.com/page-2.jpg'))
+    expect(imageAssetKey('https://example.com/1.jpeg')).not.toBe(imageAssetKey('https://example.com/2.jpeg'))
+    expect(imageAssetKey('https://example.com/thumb.jpg')).not.toBe(imageAssetKey('https://example.com/large.jpg'))
+    expect(imageAssetKey('https://example.com/logo.svg')).not.toBe(imageAssetKey('https://example.com/logo.png'))
+    expect(imageAssetKey('https://example.com/anim.gif')).not.toBe(imageAssetKey('https://example.com/anim.jpg'))
+    expect(imageAssetKey('https://example.com/anim.mp4')).not.toBe(imageAssetKey('https://example.com/anim.jpg'))
+    expect(imageAssetKey('https://example.com/anim.mp4')).not.toBe(imageAssetKey('https://example.com/anim.gif'))
+    expect(imageAssetKey('https://example.com/clip-300x200.mp4')).toBe(imageAssetKey('https://example.com/clip.mp4'))
+  })
+
+  it('ranks higher-quality variants above lower-quality ones', () => {
+    // Higher explicit width beats loaded thumbnail
+    expect(
+      compareImageQuality(
+        rank('https://cdn.example.com/photo.jpg?w=1600'),
+        rank('https://cdn.example.com/photo.jpg?w=300', { actualWidth: 300, actualHeight: 200 }),
+      ),
+    ).toBeGreaterThan(0)
+
+    // Unresized original beats downscaled variant even when only the thumbnail is loaded
+    expect(
+      compareImageQuality(
+        rank('https://example.com/photo.jpg'),
+        rank('https://example.com/photo-300x200.jpg', { actualWidth: 300, actualHeight: 200 }),
+      ),
+    ).toBeGreaterThan(0)
+    expect(
+      compareImageQuality(
+        rank('https://site.com/hero.jpg'),
+        rank('https://site.com/_next/image?url=%2Fhero.jpg&w=1920&q=75'),
+      ),
+    ).toBeGreaterThan(0)
+
+    // Density @2x beats loaded @1x
+    expect(
+      compareImageQuality(
+        rank('https://example.com/icon@2x.png'),
+        rank('https://example.com/icon.png', { actualWidth: 100, actualHeight: 100 }),
+      ),
+    ).toBeGreaterThan(0)
+
+    // Named size tiers: orig > large > small > thumb
+    expect(
+      compareImageQuality(
+        rank('https://pbs.twimg.com/media/Abc?format=jpg&name=orig'),
+        rank('https://pbs.twimg.com/media/Abc?format=jpg&name=large'),
+      ),
+    ).toBeGreaterThan(0)
+    expect(
+      compareImageQuality(
+        rank('https://example.com/shot_large.jpg'),
+        rank('https://example.com/shot_thumb.jpg', { actualWidth: 150, actualHeight: 150 }),
+      ),
+    ).toBeGreaterThan(0)
+    expect(
+      compareImageQuality(
+        rank('https://pbs.twimg.com/media/Abc?format=jpg&name=large'),
+        rank('https://pbs.twimg.com/media/Abc?format=jpg&name=360x360'),
+      ),
+    ).toBeGreaterThan(0)
+    expect(
+      compareImageQuality(
+        rank('https://example.com/shot-2400x1600.jpg'),
+        rank('https://example.com/shot_large.jpg'),
+      ),
+    ).toBeGreaterThan(0)
+
+    // Higher quality param breaks width ties
+    expect(
+      compareImageQuality(
+        rank('https://cdn.example.com/photo.jpg?w=1200&q=95'),
+        rank('https://cdn.example.com/photo.jpg?w=1200&q=60'),
+      ),
+    ).toBeGreaterThan(0)
   })
 })

@@ -33,32 +33,30 @@ describe('target selection', () => {
   it('looks through transparent overlay elements to the image underneath', () => {
     const cover = sized(document.createElement('div'), 400, 300)
     const i = img('/photo.jpg')
-    expect(pickTarget([cover, i, document.body], 100, PAGE)).toEqual({ el: i, url: `${PAGE}photo.jpg` })
+    expect(pickTarget([cover, i, document.body], 100)).toEqual({ el: i, url: `${PAGE}photo.jpg` })
   })
 
   it('ignores small images (icons, avatars, pixels)', () => {
-    expect(pickTarget([img('/avatar.png', 48, 48)], 100, PAGE)).toBeNull()
-    expect(pickTarget([img('/pixel.gif', 1, 1)], 1.5, PAGE)).toBeNull()
+    expect(pickTarget([img('/avatar.png', 48, 48)], 100)).toBeNull()
+    expect(pickTarget([img('/pixel.gif', 1, 1)], 1.5)).toBeNull()
   })
 
   it('anchors to elements with CSS background images', () => {
     const d = sized(document.createElement('div'), 600, 200)
     d.style.backgroundImage = 'url("/hero.webp")'
     document.body.append(d)
-    expect(pickTarget([d], 100, PAGE)?.url).toBe(`${PAGE}hero.webp`)
+    expect(pickTarget([d], 100)?.url).toBe(`${PAGE}hero.webp`)
   })
 
   it('uses the lazy/hi-res source', () => {
     const i = img('data:image/gif;base64,R0lGODlhAQABAAAAACw=')
     i.setAttribute('data-src', '/real.jpg')
-    expect(pickTarget([i], 100, PAGE)?.url).toBe(`${PAGE}real.jpg`)
+    expect(pickTarget([i], 100)?.url).toBe(`${PAGE}real.jpg`)
   })
 
-  it('skips restricted resources and our own host', () => {
-    const r = img('https://read.everand.com/img/1.jpg')
-    expect(pickTarget([r], 100, PAGE)).toBeNull()
+  it('skips our own host', () => {
     const i = img('/a.jpg')
-    expect(pickTarget([i], 100, PAGE, i)).toBeNull()
+    expect(pickTarget([i], 100, i)).toBeNull()
   })
 
   it('focus on a link selects the image inside it; body focus selects nothing', () => {
@@ -69,8 +67,31 @@ describe('target selection', () => {
     i.src = '/inside.jpg'
     a.append(i)
     sized(a, 300, 20)
-    expect(focusTarget(a, 100, PAGE)?.el).toBe(i)
-    expect(focusTarget(document.body, 100, PAGE)).toBeNull()
+    expect(focusTarget(a, 100)?.el).toBe(i)
+    expect(focusTarget(document.body, 100)).toBeNull()
+  })
+
+  it('targets looping video GIFs (including inside links) and ignores regular videos', () => {
+    const cover = sized(document.createElement('div'), 400, 300)
+    const gif = sized(document.createElement('video'), 400, 300)
+    gif.setAttribute('autoplay', '')
+    gif.setAttribute('loop', '')
+    gif.setAttribute('muted', '')
+    gif.src = '/loop.mp4'
+    document.body.append(gif)
+    expect(pickTarget([cover, gif], 100)).toEqual({ el: gif, url: `${PAGE}loop.mp4` })
+
+    const movie = sized(document.createElement('video'), 640, 360)
+    movie.setAttribute('controls', '')
+    movie.src = '/movie.mp4'
+    document.body.append(movie)
+    expect(pickTarget([movie], 100)).toBeNull()
+
+    const link = sized(document.createElement('a'), 400, 300)
+    link.href = '/post'
+    link.append(gif)
+    document.body.append(link)
+    expect(focusTarget(link, 100)).toEqual({ el: gif, url: `${PAGE}loop.mp4` })
   })
 })
 
@@ -123,6 +144,60 @@ describe('overlay button', () => {
     expect(button.title).toBe('Download failed: Link expired')
     ov.onJobUpdate({ url: `${PAGE}big.jpg`, state: 'done' })
     expect(button.getAttribute('aria-label')).toBe('Image downloaded')
+  })
+
+  it('shows a GIF download button on hover over a looping video and downloads it', async () => {
+    const button = root.querySelector('button')!
+    const v = sized(document.createElement('video'), 400, 300)
+    v.setAttribute('autoplay', '')
+    v.setAttribute('loop', '')
+    v.setAttribute('muted', '')
+    v.src = '/funny.mp4'
+    document.body.append(v)
+
+    await hover([v])
+    expect(button.hidden).toBe(false)
+    expect(button.getAttribute('aria-label')).toBe('Download GIF')
+
+    button.click()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download', origin: 'overlay',
+      items: [{ url: `${PAGE}funny.mp4`, kind: 'image', filename: 'funny.mp4', pageUrl: PAGE }],
+    })
+  })
+
+  it('upgrades a hovered thumbnail to a higher-quality variant and keeps download state across pointer moves', async () => {
+    const button = root.querySelector('button')!
+    const thumb = img('/gallery/photo-300x200.jpg')
+    const fullLink = document.createElement('a')
+    fullLink.href = '/gallery/photo.jpg'
+    document.body.append(fullLink)
+
+    await hover([thumb])
+    button.click()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download', origin: 'overlay',
+      items: [{ url: `${PAGE}gallery/photo.jpg`, kind: 'image', filename: 'photo.jpg', pageUrl: PAGE }],
+    })
+    expect(button.dataset.state).toBe('busy')
+
+    // Moving the pointer on the same thumbnail must not reset the upgraded target or drop job updates.
+    await hover([thumb])
+    expect(button.dataset.state).toBe('busy')
+    const ov = (window as unknown as { __ov: ReturnType<typeof startOverlay> }).__ov
+    ov.onJobUpdate({ url: `${PAGE}gallery/photo.jpg`, state: 'done' })
+    expect(button.dataset.state).toBe('done')
+  })
+
+  it('hides the button when a CSS-moved image slides off-screen during the idle check', async () => {
+    const button = root.querySelector('button')!
+    const i = img('/carousel.jpg')
+    await hover([i])
+    expect(button.hidden).toBe(false)
+
+    sized(i, 400, 300, -500, 10) // moved off-screen without DOM mutation or scroll
+    await new Promise((r) => setTimeout(r, 320))
+    expect(button.hidden).toBe(true)
   })
 
   it('hides when the pointer moves to a non-image or the target is removed', async () => {

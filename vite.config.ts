@@ -8,11 +8,14 @@ export default defineConfig(({ mode }) => ({
   build:
     mode === 'content'
       ? {
+          target: 'chrome123',
           emptyOutDir: false,
           lib: { entry: 'src/content/index.ts', formats: ['iife'], name: 'resourceSaver', fileName: () => 'content.js' },
         }
       : {
-          rollupOptions: {
+          target: 'chrome123',
+          cssTarget: 'chrome123',
+          rolldownOptions: {
             input: { popup: 'popup.html', sw: 'src/background/sw.ts' },
             output: { entryFileNames: '[name].js', chunkFileNames: 'chunks/[name]-[hash].js', assetFileNames: 'assets/[name]-[hash][extname]' },
           },

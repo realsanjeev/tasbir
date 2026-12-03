@@ -1,6 +1,6 @@
 import { ERROR_TEXT, type DownloadError, type JobState, type Msg, type Settings } from '../shared/types'
 import { filenameFromUrl, policyError } from '../shared/url'
-import { bestImageUrl } from './detect'
+import { bestImageUrl, bestPageImageUrl } from './detect'
 
 export interface Target {
   el: Element
@@ -22,19 +22,23 @@ export function qualifies(rect: { width: number; height: number }, minSize: numb
  * First element in a hit-test stack (topmost first) that is a large-enough <img> or CSS background image
  * with an allowed URL. Looking through the stack finds images under transparent overlay divs.
  */
-export function pickTarget(stack: Element[], minSize: number, pageUrl: string, skip?: Element): Target | null {
-  for (const el of stack.slice(0, STACK_DEPTH)) {
-    if (el === skip || !qualifies(el.getBoundingClientRect(), minSize)) continue
+export function pickTarget(stack: Element[], minSize: number, skip?: Element): Target | null {
+  const limit = Math.min(stack.length, STACK_DEPTH)
+  for (let i = 0; i < limit; i++) {
+    const el = stack[i]!
+    const doc = el.ownerDocument
+    if (el === skip || el === doc.body || el === doc.documentElement) continue
+    if (!qualifies(el.getBoundingClientRect(), minSize)) continue
     const url = bestImageUrl(el)
-    if (url && !policyError(url, pageUrl)) return { el, url }
+    if (url && !policyError(url)) return { el, url }
   }
   return null
 }
 
-/** Target for a focused element: itself, or an image inside it (typically a link wrapping an image). */
-export function focusTarget(el: Element, minSize: number, pageUrl: string): Target | null {
+/** Target for a focused element: itself, or an image/looping GIF inside it (typically a link wrapping media). */
+export function focusTarget(el: Element, minSize: number): Target | null {
   if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return null
-  return pickTarget([el, ...el.querySelectorAll('img')], minSize, pageUrl)
+  return pickTarget([el, ...el.querySelectorAll('img, video')], minSize)
 }
 
 export function requestDownload(url: string): Promise<unknown> {
@@ -67,7 +71,7 @@ button[data-state=failed]{background:rgba(185,28,28,.95);opacity:1}
 button[data-state=busy]{opacity:1;cursor:progress}
 button[data-state=busy] svg{animation:spin 1s linear infinite}
 svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-.tip{position:fixed;top:0;left:0;max-width:min(300px,calc(100vw - 16px));padding:5px 8px;border-radius:6px;
+.tip{box-sizing:border-box;position:fixed;top:0;left:0;max-width:min(300px,calc(100vw - 16px));padding:5px 8px;border-radius:6px;
   border:1px solid rgba(255,255,255,.24);background:rgba(17,24,39,.94);color:#fff;font:12px/1.35 system-ui,sans-serif;
   white-space:normal;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.35)}
 .tip[data-tone=failed]{background:rgba(153,27,27,.96)}
@@ -84,13 +88,15 @@ const HOST_STYLE: [string, string][] = [
   ['visibility', 'visible'], ['transform', 'none'], ['filter', 'none'], ['clip-path', 'none'], ['contain', 'none'],
 ]
 
-/** Intersect a rect with any clipping ancestors (`overflow: hidden|clip|scroll|auto`). */
-function visibleBounds(el: Element, vw: number, vh: number) {
+/** Intersect a rect with viewport and clipping ancestors; returns null early if unqualified or clipped below button size. */
+function visibleBounds(el: Element, vw: number, vh: number, minSize: number) {
   const r = el.getBoundingClientRect()
+  if (!qualifies(r, minSize)) return null
   let left = Math.max(r.left, 0)
   let right = Math.min(r.right, vw)
   let top = Math.max(r.top, 0)
   let bottom = Math.min(r.bottom, vh)
+  if (right - left < BTN || bottom - top < BTN) return null
   for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
     const cs = getComputedStyle(p)
     const clipX = CLIP_OVERFLOW.test(cs.overflowX)
@@ -101,13 +107,15 @@ function visibleBounds(el: Element, vw: number, vh: number) {
     if (clipX) {
       left = Math.max(left, ar.left)
       right = Math.min(right, ar.right)
+      if (right - left < BTN) return null
     }
     if (clipY) {
       top = Math.max(top, ar.top)
       bottom = Math.min(bottom, ar.bottom)
+      if (bottom - top < BTN) return null
     }
   }
-  return { r, left, right, top, bottom }
+  return { left, right, top, bottom }
 }
 
 export function startOverlay(initial: Settings) {
@@ -153,6 +161,7 @@ export function startOverlay(initial: Settings) {
     .catch(() => {})
 
   let target: Target | null = null
+  let targetRawUrl = ''
   let focusMode = false
   let x = -1
   let y = -1
@@ -183,10 +192,11 @@ export function startOverlay(initial: Settings) {
     }
     const s = states.get(target.url)
     const view: View = !s ? 'idle' : s.state === 'done' || s.state === 'failed' ? s.state : 'busy'
+    const isGif = target.el instanceof HTMLVideoElement
     const label =
-      view === 'idle' ? 'Download image'
-      : view === 'busy' ? 'Downloading image…'
-      : view === 'done' ? 'Image downloaded'
+      view === 'idle' ? (isGif ? 'Download GIF' : 'Download image')
+      : view === 'busy' ? (isGif ? 'Downloading GIF…' : 'Downloading image…')
+      : view === 'done' ? (isGif ? 'GIF downloaded' : 'Image downloaded')
       : `Download failed: ${ERROR_TEXT[s?.error ?? 'unknown']}`
     button.dataset.state = view
     button.setAttribute('aria-label', label)
@@ -236,13 +246,15 @@ export function startOverlay(initial: Settings) {
     // Low-frequency fallback for CSS/JS-driven carousels that transform without mutating DOM or scrolling.
     idleTimer = setInterval(() => {
       if (!target) return stopTracking()
-      if (!place()) setTarget(null)
+      if (place() === 'gone') setTarget(null)
     }, IDLE_CHECK_MS)
   }
 
   function setTarget(t: Target | null) {
-    if (t?.el === target?.el && t?.url === target?.url) return
+    if (t && target && t.el === target.el && t.url === targetRawUrl) return
+    if (!t && !target) return
     target = t
+    targetRawUrl = t?.url ?? ''
     button.hidden = !t
     if (!t) {
       tip.hidden = true
@@ -261,10 +273,11 @@ export function startOverlay(initial: Settings) {
     if (!target?.el.isConnected) return 'gone'
     const vw = document.documentElement.clientWidth
     const vh = document.documentElement.clientHeight
-    const { r, left: visLeft, right: visRight, top: visTop, bottom: visBottom } = visibleBounds(target.el, vw, vh)
+    const bounds = visibleBounds(target.el, vw, vh, settings.minSize)
+    if (!bounds) return 'gone'
+    const { left: visLeft, right: visRight, top: visTop, bottom: visBottom } = bounds
     const visW = visRight - visLeft
     const visH = visBottom - visTop
-    if (!qualifies(r, settings.minSize) || visW < BTN || visH < BTN) return 'gone'
 
     const insetX = Math.min(INSET, Math.max(0, Math.floor((visW - BTN) / 2)))
     const insetY = Math.min(INSET, Math.max(0, Math.floor((visH - BTN) / 2)))
@@ -289,7 +302,7 @@ export function startOverlay(initial: Settings) {
     if (dirty && !focusMode && x >= 0) {
       dirty = false
       const stack = document.elementsFromPoint(x, y)
-      if (stack[0] !== host) setTarget(pickTarget(stack, settings.minSize, location.href, host))
+      if (stack[0] !== host) setTarget(pickTarget(stack, settings.minSize, host))
     }
     if (target) {
       const status = place()
@@ -328,7 +341,7 @@ export function startOverlay(initial: Settings) {
   }, on)
   document.addEventListener('focusin', (e) => {
     if (e.target === host) return
-    const t = e.target instanceof Element ? focusTarget(e.target, settings.minSize, location.href) : null
+    const t = e.target instanceof Element ? focusTarget(e.target, settings.minSize) : null
     if (t) {
       focusMode = true
       setTarget(t)
@@ -368,7 +381,7 @@ export function startOverlay(initial: Settings) {
 
   function download(): boolean {
     if (!target) return false
-    const url = bestImageUrl(target.el) ?? target.url // re-read: recycled nodes may have a new src
+    const url = bestPageImageUrl(target.el) ?? target.url // re-read & upgrade to highest-res page variant
     const t = target
     t.url = url
     const prev = states.get(url)?.state

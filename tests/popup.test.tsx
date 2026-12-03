@@ -37,7 +37,6 @@ describe('popup', () => {
   it('lists images with counts and metadata, and downloads selected items through the service worker', async () => {
     await renderWith({
       page,
-      classification: null,
       resources: [
         { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 800, height: 600 },
         { url: 'https://example.com/b.png', kind: 'image', filename: 'b.png' },
@@ -56,48 +55,9 @@ describe('popup', () => {
     })
   })
 
-  it('shows the Scribd restriction message and official link, with no download controls', async () => {
-    await renderWith({
-      page: { url: 'https://www.scribd.com/document/1/x', title: 'x' },
-      classification: { site: 'scribd', cls: 'protected', title: 'Sample', officialUrl: 'https://www.scribd.com/document/1/x', message: 'The uploader has disabled downloads.' },
-      resources: [],
-    })
-    expect(el.textContent).toContain('The uploader has disabled downloads.')
-    expect(el.querySelector('a[href="https://www.scribd.com/document/1/x"]')).not.toBeNull()
-    expect(el.querySelector('[aria-label^="Download"]')).toBeNull()
-    expect(el.textContent).not.toContain('Download all')
-    expect(el.textContent).not.toContain('Show Scribd’s Download button')
-  })
-
-  it('offers the official Download button only for the downloadable class', async () => {
-    await renderWith({
-      page: { url: 'https://www.scribd.com/document/1/x', title: 'x' },
-      classification: { site: 'scribd', cls: 'downloadable', title: 'Sample', officialUrl: 'https://www.scribd.com/document/1/x', message: 'm' },
-      resources: [],
-    })
-    expect(el.textContent).toContain('Show Scribd’s Download button')
-  })
-
-  it('lists the public page images of a classified Scribd page and downloads them without a login', async () => {
-    await renderWith({
-      page: { url: 'https://www.scribd.com/document/1/x', title: 'x' },
-      classification: { site: 'scribd', cls: 'auth', title: 'Sample', officialUrl: 'https://www.scribd.com/document/1/x', message: 'Sign in to Scribd.' },
-      resources: [{ url: 'https://screenshots.scribd.com/Scribd/252_100_85/326/1/1.jpeg', kind: 'image', filename: 'Sample-1.jpeg' }],
-    })
-    expect(el.textContent).toContain('Sign in to Scribd.')
-    expect(el.textContent).toContain('Sample-1.jpeg')
-    expect(el.textContent).toContain('no account needed')
-    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label^="Download"]')!.click())
-    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
-      type: 'download', origin: 'popup',
-      items: [{ url: 'https://screenshots.scribd.com/Scribd/252_100_85/326/1/1.jpeg', kind: 'image', filename: 'Sample-1.jpeg', pageUrl: 'https://www.scribd.com/document/1/x' }],
-    })
-  })
-
   it('explains pages that cannot be scanned and clears stale results', async () => {
     await renderWith({
       page,
-      classification: null,
       resources: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 800, height: 600 }],
     })
     expect(el.textContent).toContain('a.jpg')
@@ -111,7 +71,7 @@ describe('popup', () => {
   })
 
   it('supports keyboard tab navigation and links tabs to tabpanel', async () => {
-    await renderWith({ page, classification: null, resources: [] })
+    await renderWith({ page, resources: [] })
     const tabs = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
     expect(tabs[0]!.getAttribute('aria-controls')).toBe('panel-image')
     expect(el.querySelector('[role="tabpanel"]')?.getAttribute('aria-labelledby')).toBe('tab-image')
@@ -132,7 +92,6 @@ describe('popup', () => {
   it('sets indeterminate on Select all for partial selection', async () => {
     await renderWith({
       page,
-      classification: null,
       resources: [
         { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg' },
         { url: 'https://example.com/b.jpg', kind: 'image', filename: 'b.jpg' },
@@ -147,7 +106,7 @@ describe('popup', () => {
   })
 
   it('allows typing multi-digit minimum image size, validates out-of-range input, and saves subfolder on Enter', async () => {
-    await renderWith({ page, classification: null, resources: [] })
+    await renderWith({ page, resources: [] })
     await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
 
     const minInput = el.querySelector<HTMLInputElement>('input[type="number"]')!
@@ -181,7 +140,7 @@ describe('popup', () => {
   })
 
   it('requires confirmation to clear history and allows retrying failed downloads', async () => {
-    await renderWith({ page, classification: null, resources: [] })
+    await renderWith({ page, resources: [] })
     await act(async () => {
       await c.storage.local.set({
         history: [
@@ -226,7 +185,6 @@ describe('popup', () => {
   it('avoids nested labelable progress elements and avoids per-row live regions', async () => {
     await renderWith({
       page,
-      classification: null,
       resources: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg' }],
     })
     await act(async () => {
@@ -253,7 +211,7 @@ describe('popup', () => {
   })
 
   it('shows active jobs in History, disables Retry while retrying, and moves focus on Clear history', async () => {
-    await renderWith({ page, classification: null, resources: [] })
+    await renderWith({ page, resources: [] })
     await act(async () => {
       await c.storage.session.set({
         jobs: [{
@@ -300,7 +258,7 @@ describe('popup', () => {
   })
 
   it('retains invalid minSize error on blur with a Reset control and previews sanitized subfolder', async () => {
-    await renderWith({ page, classification: null, resources: [] })
+    await renderWith({ page, resources: [] })
     await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
 
     const minInput = el.querySelector<HTMLInputElement>('input[type="number"]')!
@@ -328,7 +286,6 @@ describe('popup', () => {
   it('links disabled per-site toggle to Settings and filters resources by query', async () => {
     await renderWith({
       page,
-      classification: null,
       resources: [
         { url: 'https://example.com/cat.png', kind: 'image', filename: 'cat.png' },
         { url: 'https://example.com/dog.jpg', kind: 'image', filename: 'dog.jpg' },
@@ -354,6 +311,39 @@ describe('popup', () => {
     const openSettings = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Open Settings')!
     await act(async () => openSettings.click())
     expect(el.querySelector('#tab-settings')?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('renders poster thumbnails or type badges for looping video GIFs without opening video decoders', async () => {
+    await renderWith({
+      page,
+      resources: [
+        { url: 'https://example.com/cat.mp4', kind: 'image', filename: 'cat.mp4', width: 480, height: 270, poster: 'https://example.com/cat.jpg' },
+        { url: 'https://example.com/dog.webm', kind: 'image', filename: 'dog.webm' },
+      ],
+    })
+    expect(el.textContent).toContain('MP4 · 480×270')
+    expect(el.querySelector<HTMLImageElement>('img.thumb')?.src).toBe('https://example.com/cat.jpg')
+    expect(el.querySelector('video')).toBeNull()
+    expect(el.querySelector('.thumb.doc')?.textContent).toBe('WEBM')
+  })
+
+  it('merges back-to-back settings saves without losing the earlier change', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+
+    const folderInput = el.querySelector<HTMLInputElement>('input[type="text"]')!
+    const overlayCheckbox = el.querySelector<HTMLInputElement>('.field.check input[type="checkbox"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(folderInput, 'Clips')
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      folderInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      overlayCheckbox.click()
+      await flush()
+    })
+    expect(c.storage.sync._data().settings).toMatchObject({ folder: 'Clips', overlay: false })
   })
 })
 

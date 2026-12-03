@@ -38,18 +38,19 @@ describe('download queue', () => {
     expect(done).toMatchObject({ url: 'https://example.com/img/1.jpg', state: 'done', bytes: 1234 })
   })
 
-  it('rejects restricted and unsupported URLs before downloading, and notifies the overlay tab', async () => {
-    await sw.enqueue(
-      [req(1, { url: 'https://read.everand.com/x.jpg', pageUrl: 'https://www.everand.com/book/1/x' }), req(2, { url: 'blob:https://example.com/x' })],
-      'overlay', 7,
-    )
+  it('rejects unsupported URLs before downloading, and notifies the overlay tab', async () => {
+    await sw.enqueue([req(2, { url: 'blob:https://example.com/x' })], 'overlay', 7)
     await flush()
     expect(c.downloads.download).not.toHaveBeenCalled()
-    expect((await history()).map((j) => j.error).sort()).toEqual(['restricted', 'unsupported-url'])
-    expect(c.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({ type: 'jobUpdate', state: 'failed', error: 'restricted' }))
+    expect((await history()).map((j) => j.error).sort()).toEqual(['unsupported-url'])
+    expect(c.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({ type: 'jobUpdate', state: 'failed', error: 'unsupported-url' }))
   })
 
   it('maps interrupts to the error taxonomy', async () => {
+    await sw.enqueue(
+      [req(1), req(2, { url: 'https://cdn.example.com/a.jpg?X-Amz-Expires=60&X-Amz-Signature=x' })],
+      'popup',
+    )
     await flush()
     await finishDownload(1, 'interrupted', 'SERVER_FORBIDDEN')
     await finishDownload(2, 'interrupted', 'SERVER_FORBIDDEN')

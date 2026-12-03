@@ -26,12 +26,12 @@ export async function enqueue(items: DownloadRequest[], origin: Job['origin'], t
   await withJobs((jobs) => {
     for (const it of items) {
       const job: Job = { ...it, id: crypto.randomUUID(), origin, state: 'queued', time: Date.now(), ...(tabId !== undefined ? { tabId } : {}) }
-      const err = policyError(it.url, it.pageUrl)
+      const err = policyError(it.url)
       if (err) rejected.push({ ...job, state: 'failed', error: err })
       else jobs.push(job)
     }
   })
-  for (const j of rejected) await finish(j)
+  if (rejected.length) await finishMany(rejected)
   await pump()
 }
 
@@ -78,12 +78,16 @@ async function complete(match: (j: Job) => boolean, decide: (j: Job) => Outcome)
   return job
 }
 
-async function finish(job: Job): Promise<void> {
+async function finishMany(done: Job[]): Promise<void> {
   await serial(async () => {
     const { history = [] } = (await chrome.storage.local.get('history')) as { history?: Job[] }
-    await chrome.storage.local.set({ history: [job, ...history].slice(0, HISTORY_CAP) })
+    await chrome.storage.local.set({ history: [...done.toReversed(), ...history].slice(0, HISTORY_CAP) })
   })
-  notify(job)
+  for (const j of done) notify(j)
+}
+
+async function finish(job: Job): Promise<void> {
+  await finishMany([job])
 }
 
 function notify(job: Job): void {
@@ -112,7 +116,7 @@ export async function onChanged(delta: chrome.downloads.DownloadDelta): Promise<
   }
 }
 
-/** Chrome's own name, or a bare page number (Scribd serves pages as 1.jpeg, 2.jpeg …): use ours. */
+/** Chrome's own name, or a bare page number: use ours. */
 const GENERIC = /^(\d+|(download|image|file|index|unnamed|untitled)?)(\.\w+)?$/i
 
 export function chooseFilename(chromeName: string, job: Job, mime: string | undefined, folder: string): string {

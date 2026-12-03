@@ -7,23 +7,12 @@ export interface Resource {
   /** Natural size when known (images). */
   width?: number
   height?: number
-}
-
-/** Scribd classes from docs/01-scribd-feasibility.md §5, plus `page` for non-document Scribd pages. */
-export type ScribdClass = 'downloadable' | 'preview' | 'auth' | 'payment' | 'protected' | 'page'
-
-export interface Classification {
-  site: 'scribd'
-  cls: ScribdClass
-  title: string
-  officialUrl: string
-  message: string
-  pageCount?: number
+  /** Preview image for looping <video> GIFs when the page provides a poster. */
+  poster?: string
 }
 
 export interface ScanResult {
   page: { url: string; title: string }
-  classification: Classification | null
   resources: Resource[]
 }
 
@@ -38,7 +27,6 @@ export type DownloadError =
   | 'unsupported-url'
   | 'disk'
   | 'cancelled'
-  | 'restricted'
   | 'unknown'
 
 export const ERROR_TEXT: Record<DownloadError, string> = {
@@ -52,7 +40,6 @@ export const ERROR_TEXT: Record<DownloadError, string> = {
   'unsupported-url': 'This link type can’t be downloaded',
   disk: 'Couldn’t save the file',
   cancelled: 'Cancelled',
-  restricted: 'Restricted by the site’s access policy',
   unknown: 'Download failed',
 }
 
@@ -97,13 +84,12 @@ export const CONCURRENCY = 3
 
 export type Msg =
   | { type: 'scan'; minSize: number }
-  | { type: 'reveal' }
   | { type: 'downloadFocused' }
   | { type: 'getShortcut' }
   | { type: 'download'; items: DownloadRequest[]; origin: 'popup' | 'overlay' }
   | { type: 'jobUpdate'; url: string; state: JobState; error?: DownloadError }
 
-const TYPES = new Set<Msg['type']>(['scan', 'reveal', 'downloadFocused', 'getShortcut', 'download', 'jobUpdate'])
+const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'download', 'jobUpdate'])
 
 const isRequest = (r: unknown): r is DownloadRequest => {
   const x = r as DownloadRequest
