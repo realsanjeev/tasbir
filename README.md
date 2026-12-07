@@ -31,7 +31,7 @@ Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**,
 ## Architecture
 
 ```
-src/shared/      types.ts (data model, message protocol, settings, error texts), url.ts (URL/filename/MIME/policy helpers)
+src/shared/      types.ts (data model, message protocol, settings, error texts), url.ts (URL/filename/MIME/policy helpers), variants.ts (image variant canonicalization and quality ranking)
 src/content/     index.ts (entry), detect.ts (detector pipeline), overlay.ts (in-page button)
 src/background/  sw.ts (download queue, filenames, MIME check, history, shortcut)
 src/popup/       App.tsx, ResourceRow.tsx, SettingsPanel.tsx, JobStatus.tsx, format.ts, hooks.ts, main.tsx, popup.css
@@ -40,7 +40,7 @@ src/popup/       App.tsx, ResourceRow.tsx, SettingsPanel.tsx, JobStatus.tsx, for
 - **Content script** (`content.js`): declared in the manifest for all sites (`<all_urls>`), and re-injected by the popup or shortcut into tabs opened before install. It runs once per page. `scan()` runs the detectors: `<img>`, `srcset`/`<picture>`, lazy attributes (`data-src`, `data-srcset`, `data-zoom-image`, …), linked full-size images, CSS backgrounds, `og:image`, PDFs in `embed`/`object`/`iframe`, document links by extension or `download` attribute, and viewer wrappers (pdf.js `?file=`, Google/Office viewers). Images are deduped across resized/re-encoded variants of the same asset, keeping only the highest-quality URL (while preserving original query/signature params for downloading); documents are deduped by normalized URL.
 - **Service worker**: one download pipeline shared by the popup and the in-page button. The queue (3 at a time) lives in `storage.session` and history (capped at 200) in `storage.local`, so nothing is lost when MV3 suspends the worker. Filenames come from Chrome's Content-Disposition parse, then the URL, then the page title, with an extension added from the MIME type. After a download completes, its MIME type is checked against what was expected; an HTML login or error page saved as "image.jpg" is deleted and reported. Errors map to a fixed set: `network`, `timeout`, `forbidden`, `expired` (403/404 on signed URLs), `not-found`, `server`, `wrong-type`, `unsupported-url`, `disk`, `cancelled`.
 - **Message protocol** (`shared/types.ts → Msg`): `scan`, `downloadFocused`, `getShortcut`, `download`, `jobUpdate`. Every receiver validates messages with `isMsg()`, and the worker re-checks policy on every request. Popup state comes from `chrome.storage.onChanged`, not from messages.
-- **In-page button**: a single `<resource-saver-overlay>` host with a **closed** shadow root and inline `!important` host styles, so page CSS can't hide or restyle it. Only the `<button>` takes pointer events. Hit-testing uses `document.elementsFromPoint`, so images under transparent overlays are found, and page DOM is never modified. A rAF loop runs only while the button is visible, so it follows scrolling, carousels and recycled nodes. SPA navigations (`navigatesuccess`, `popstate`) reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
+- **In-page button**: a single `<resource-saver-overlay>` host with a **closed** shadow root and inline `!important` host styles, so page CSS can't hide or restyle it. Only the `<button>` takes pointer events. Hit-testing uses `elementsFromPoint` (piercing open shadow roots), so images under transparent overlays or inside Web Components are found, and page DOM is never modified. Positioning is event-driven (scroll, resize, `ResizeObserver`, `MutationObserver`, plus a 250 ms fallback check while visible), chaining `requestAnimationFrame` only while the target is actively moving. SPA navigations (`navigatesuccess`, `popstate`) reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
 
 ## Permissions
 
@@ -61,7 +61,7 @@ Resource Saver downloads only what the page publicly links or embeds, at the URL
 
 ## Known limits
 
-- `blob:` URLs (in-page generated media) can't be downloaded and are skipped.
+- `blob:` URLs (in-page generated media and blob-backed PDF viewers), `<canvas>`, inline `<svg>`, and cross-origin iframes can't be downloaded directly and are skipped.
 - Hotlink-protected images may fail with "Access denied (403)", because extension downloads send no page referrer.
 - File size before download needs the server to allow CORS; otherwise it appears after the download.
 - HTTP 410 shows as "Server error": Chrome reports it the same as other server failures.

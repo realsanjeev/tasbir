@@ -91,4 +91,26 @@ test.describe('in-page image button', () => {
     await page.mouse.click(p.x, p.y)
     await waitForDownload(sw, (x) => x.url === `${SITE}/img/covered.png`)
   })
+
+  test('finds and downloads an image inside nested open Shadow DOM', async ({ context, sw }) => {
+    const page = await context.newPage()
+    await page.goto(`${SITE}/gallery.html`)
+    await page.evaluate(() => {
+      const outer = document.createElement('div')
+      outer.id = 'shadow-outer'
+      outer.style.cssText = 'width:240px;height:180px;margin:20px 0'
+      document.body.prepend(outer)
+      const sr1 = outer.attachShadow({ mode: 'open' })
+      const inner = document.createElement('div')
+      sr1.append(inner)
+      const sr2 = inner.attachShadow({ mode: 'open' })
+      const img = document.createElement('img')
+      img.src = '/img/covered.png'
+      img.style.cssText = 'width:240px;height:180px;display:block'
+      sr2.append(img)
+    })
+    const p = await hoverOverlay(page, '#shadow-outer')
+    await page.mouse.click(p.x, p.y)
+    await waitForDownload(sw, (x) => x.url === `${SITE}/img/covered.png`)
+  })
 })

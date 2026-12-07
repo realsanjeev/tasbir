@@ -187,6 +187,48 @@ describe('overlay button', () => {
     const ov = (window as unknown as { __ov: ReturnType<typeof startOverlay> }).__ov
     ov.onJobUpdate({ url: `${PAGE}gallery/photo.jpg`, state: 'done' })
     expect(button.dataset.state).toBe('done')
+
+    // Leaving and re-hovering the same thumbnail retains the upgraded download state.
+    await hover([document.body])
+    expect(button.hidden).toBe(true)
+    await hover([thumb])
+    expect(button.hidden).toBe(false)
+    expect(button.dataset.state).toBe('done')
+  })
+
+  it('finds images inside open Shadow DOM on hover and keyboard focus, and skips shadow walks when hovering the overlay button', async () => {
+    const button = root.querySelector('button')!
+    const wc = sized(document.createElement('div'), 400, 300)
+    document.body.append(wc)
+    const sr = wc.attachShadow({ mode: 'open' })
+    const link = sized(document.createElement('a'), 400, 300)
+    link.href = '/post'
+    const inner = sized(document.createElement('img'), 400, 300)
+    inner.src = '/shadow-pic.jpg'
+    link.append(inner)
+    sr.append(link)
+    const shadowHit = vi.fn(() => [inner])
+    sr.elementsFromPoint = shadowHit
+
+    await hover([wc])
+    expect(button.hidden).toBe(false)
+    button.click()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download', origin: 'overlay',
+      items: [{ url: `${PAGE}shadow-pic.jpg`, kind: 'image', filename: 'shadow-pic.jpg', pageUrl: PAGE }],
+    })
+
+    // Hovering our own overlay host returns early without querying underlying shadow roots.
+    shadowHit.mockClear()
+    await hover([document.querySelector('resource-saver-overlay')!, wc])
+    expect(shadowHit).not.toHaveBeenCalled()
+
+    // Keyboard focus inside an open Shadow DOM still targets the inner link/image via composedPath().
+    await hover([document.body])
+    expect(button.hidden).toBe(true)
+    link.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }))
+    await new Promise((r) => requestAnimationFrame(r))
+    expect(button.hidden).toBe(false)
   })
 
   it('hides the button when a CSS-moved image slides off-screen during the idle check', async () => {

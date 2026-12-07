@@ -1,7 +1,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { App, fileType, formatBytes } from '../src/popup/App'
+import { App } from '../src/popup/App'
+import { fileType, formatBytes } from '../src/popup/format'
 import type { ScanResult } from '../src/shared/types'
 import { flush, installChrome, type ChromeMock } from './chrome'
 
@@ -344,6 +345,70 @@ describe('popup', () => {
       await flush()
     })
     expect(c.storage.sync._data().settings).toMatchObject({ folder: 'Clips', overlay: false })
+  })
+
+  it('scopes HEAD size probes to the active tab, keeps extensionless image CDNs, and skips extensionless document endpoints', async () => {
+    await renderWith({
+      page,
+      resources: [
+        { url: 'https://images.unsplash.com/photo-123?w=1600', kind: 'image', filename: 'photo-123' },
+        { url: 'https://example.com/report.pdf', kind: 'document', filename: 'report.pdf' },
+        { url: 'https://example.com/export?id=5', kind: 'document', filename: 'export' },
+      ],
+    })
+    const mockedFetch = vi.mocked(fetch)
+    expect(mockedFetch).toHaveBeenCalledWith('https://images.unsplash.com/photo-123?w=1600', expect.objectContaining({ method: 'HEAD' }))
+    expect(mockedFetch).not.toHaveBeenCalledWith('https://example.com/report.pdf', expect.anything())
+    expect(mockedFetch).not.toHaveBeenCalledWith('https://example.com/export?id=5', expect.anything())
+
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('#tab-document')!.click()
+      await flush()
+    })
+    expect(mockedFetch).toHaveBeenCalledWith('https://example.com/report.pdf', expect.objectContaining({ method: 'HEAD' }))
+    expect(mockedFetch).not.toHaveBeenCalledWith('https://example.com/export?id=5', expect.anything())
+  })
+
+  it('reports moved/deleted when Chrome download history no longer has the item and hides Retry for omitted data URLs', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => {
+      await c.storage.local.set({
+        history: [
+          {
+            id: 'done-missing',
+            url: 'https://example.com/gone.jpg',
+            kind: 'image',
+            filename: 'gone.jpg',
+            pageUrl: page.url,
+            origin: 'popup',
+            state: 'done',
+            downloadId: 999,
+            time: Date.now(),
+          },
+          {
+            id: 'failed-omitted',
+            url: 'data:image/png;base64,omitted',
+            kind: 'image',
+            filename: 'inline.png',
+            pageUrl: page.url,
+            origin: 'popup',
+            state: 'failed',
+            error: 'disk',
+            time: Date.now(),
+          },
+        ],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    const showBtn = el.querySelector<HTMLButtonElement>('[aria-label="Show gone.jpg in folder"]')!
+    await act(async () => {
+      showBtn.click()
+      await flush()
+    })
+    expect(el.textContent).toContain('File was moved or deleted')
+    expect(c.downloads.show).not.toHaveBeenCalled()
+    expect(el.querySelector('[aria-label="Retry downloading inline.png"]')).toBeNull()
   })
 })
 

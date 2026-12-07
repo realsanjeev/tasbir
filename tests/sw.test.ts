@@ -76,6 +76,65 @@ describe('download queue', () => {
     await flush()
     expect(c.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://example.com/img/9.jpg' }))
   })
+
+  it('reconciles orphaned downloading jobs on service-worker restart', async () => {
+    c.downloads._items.set(41, { id: 41, url: 'https://example.com/img/41.jpg', state: 'complete', mime: 'image/jpeg', fileSize: 555 } as unknown as chrome.downloads.DownloadItem)
+    c.downloads._items.set(42, { id: 42, url: 'https://example.com/img/42.jpg', state: 'complete', mime: 'text/html', fileSize: 99 } as unknown as chrome.downloads.DownloadItem)
+    await c.storage.session.set({
+      jobs: [
+        { ...req(40), id: 'j40', state: 'downloading', origin: 'popup', time: 0 }, // no downloadId -> re-queue
+        { ...req(41), id: 'j41', state: 'downloading', downloadId: 41, origin: 'popup', time: 0 }, // completed while SW dead
+        { ...req(42), id: 'j42', state: 'downloading', downloadId: 42, origin: 'popup', time: 0 }, // wrong-type while SW dead
+        { ...req(43), id: 'j43', state: 'downloading', downloadId: 43, origin: 'popup', time: 0 }, // missing from Chrome -> cancelled
+      ],
+    })
+    vi.resetModules()
+    sw = await import('../src/background/sw')
+    await flush()
+
+    expect(c.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://example.com/img/40.jpg' }))
+    expect(c.downloads.removeFile).toHaveBeenCalledWith(42)
+    expect(c.downloads.erase).toHaveBeenCalledWith({ id: 42 })
+    const h = await history()
+    expect(h.find((j) => j.id === 'j41')).toMatchObject({ state: 'done', bytes: 555, downloadId: 41 })
+    expect(h.find((j) => j.id === 'j42')).toMatchObject({ state: 'failed', error: 'wrong-type' })
+    expect(h.find((j) => j.id === 'j43')).toMatchObject({ state: 'failed', error: 'cancelled' })
+  })
+
+  it('preserves downloadId in history when onChanged fires before downloadId is persisted', async () => {
+    c.downloads.download.mockImplementationOnce(async ({ url }: { url: string }) => {
+      c.downloads._items.set(77, { id: 77, url, filename: '', mime: 'image/png', state: 'complete', fileSize: 321 } as unknown as chrome.downloads.DownloadItem)
+      void sw.onChanged({ id: 77, state: { current: 'complete' } } as chrome.downloads.DownloadDelta)
+      return 77
+    })
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    expect((await history())[0]).toMatchObject({ state: 'done', downloadId: 77, bytes: 321 })
+  })
+
+  it('compacts oversized data URLs when archiving to history while still notifying overlay with full URL', async () => {
+    const bigDataUrl = `data:image/png;base64,${'A'.repeat(5000)}`
+    await sw.enqueue([req(1, { url: bigDataUrl, filename: 'big.png' })], 'overlay', 9)
+    await flush()
+    await finishDownload(1, 'complete', undefined, 'image/png')
+    const [saved] = await history()
+    expect(saved!.url).toBe('data:image/png;base64,omitted')
+    expect(c.tabs.sendMessage).toHaveBeenCalledWith(9, expect.objectContaining({ type: 'jobUpdate', url: bigDataUrl, state: 'done' }))
+  })
+
+  it('trims history by half of its actual length when storage.local quota is exceeded with fewer than 100 items', async () => {
+    const existing = Array.from({ length: 10 }, (_, i) => ({ ...req(i + 2), id: `old${i}`, state: 'done', origin: 'popup', time: i }))
+    await c.storage.local.set({ history: existing })
+    c.storage.local.set.mockImplementationOnce(async () => {
+      throw new Error('QUOTA_BYTES quota exceeded')
+    })
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    await finishDownload(1, 'complete')
+    const h = await history()
+    expect(h).toHaveLength(5)
+    expect(h[0]!.url).toBe('https://example.com/img/1.jpg')
+  })
 })
 
 describe('filename and MIME check', () => {
@@ -113,6 +172,36 @@ describe('filename and MIME check', () => {
     expect((await history())[0]).toMatchObject({ state: 'failed', error: 'wrong-type' })
     expect(c.downloads.removeFile).toHaveBeenCalledWith(1)
     expect(c.downloads.erase).toHaveBeenCalledWith({ id: 1 })
+  })
+
+  it('keeps custom filename/folder even when onDeterminingFilename races start() clearing starting', async () => {
+    await c.storage.sync.set({ settings: { folder: 'Shots' } })
+    let releaseGet!: () => void
+    const realGet = c.storage.session.get.getMockImplementation()!
+    const suggest = vi.fn()
+    c.downloads.download.mockImplementationOnce(async ({ url }: { url: string }) => {
+      c.downloads._items.set(55, { id: 55, url, filename: 'download', mime: 'image/jpeg', state: 'in_progress', fileSize: 0 } as unknown as chrome.downloads.DownloadItem)
+      c.storage.session.get.mockImplementationOnce(async (k?: string) => {
+        await new Promise<void>((r) => { releaseGet = r })
+        return realGet(k)
+      })
+      sw.onDeterminingFilename({ id: 55, url, filename: 'download', mime: 'image/jpeg' } as chrome.downloads.DownloadItem, suggest)
+      return 55
+    })
+    await sw.enqueue([req(1, { filename: 'sunset.jpg' })], 'popup')
+    await flush()
+    releaseGet()
+    await flush()
+    expect(suggest).toHaveBeenCalledWith({ filename: 'Shots/sunset.jpg', conflictAction: 'uniquify' })
+  })
+
+  it('accepts SVGs served as application/xml when Chrome resolves the filename to .svg', async () => {
+    await sw.enqueue([req(1, { url: 'https://example.com/asset/123', filename: '123' })], 'popup')
+    await flush()
+    c.downloads._items.get(1)!.filename = '/home/u/Downloads/logo.svg'
+    await finishDownload(1, 'complete', undefined, 'application/xml')
+    expect((await history())[0]).toMatchObject({ state: 'done' })
+    expect(c.downloads.removeFile).not.toHaveBeenCalled()
   })
 
   it('reports the real HTTP error, not wrong-type, for error pages', async () => {

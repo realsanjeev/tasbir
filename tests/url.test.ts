@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { isMsg } from '../src/shared/types'
 import {
-  compareImageQuality, ensureExt, filenameFromUrl, imageAssetKey, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl,
-  parseImageVariant, parseSrcset, sanitizeFilename,
+  ensureExt, filenameFromUrl, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl, parseSrcset, sanitizeFilename,
 } from '../src/shared/url'
+import { compareImageQuality, parseImageVariant } from '../src/shared/variants'
 
 const base = 'https://example.com/dir/page.html'
 
@@ -27,7 +27,13 @@ describe('srcset', () => {
 
   it('parses w and x descriptors and scores the largest highest', () => {
     expect(parseSrcset('a.jpg 480w, b.jpg 1080w,c.jpg 800w')).toEqual([
-      { url: 'a.jpg', score: 480 }, { url: 'b.jpg', score: 1080 }, { url: 'c.jpg', score: 800 },
+      { url: 'a.jpg', score: 480, unit: 'w' },
+      { url: 'b.jpg', score: 1080, unit: 'w' },
+      { url: 'c.jpg', score: 800, unit: 'w' },
+    ])
+    expect(parseSrcset('a.jpg, b.jpg 2x')).toEqual([
+      { url: 'a.jpg', score: 1, unit: 'x' },
+      { url: 'b.jpg', score: 2, unit: 'x' },
     ])
     expect(best('a.jpg, b.jpg 2x, c.jpg 1.5x')).toBe('b.jpg')
   })
@@ -79,6 +85,9 @@ describe('MIME validation', () => {
     expect(mimeMatches('image', 'application/octet-stream')).toBe(true)
     expect(mimeMatches('document', 'application/pdf')).toBe(true)
     expect(mimeMatches('image', undefined)).toBe(true)
+    expect(mimeMatches('image', 'application/xml', 'logo.svg')).toBe(true)
+    expect(mimeMatches('image', 'text/xml; charset=utf-8', 'https://a.com/icon.svg?v=1')).toBe(true)
+    expect(mimeMatches('image', 'application/xml', 'photo.jpg')).toBe(false)
   })
 })
 
@@ -110,6 +119,7 @@ describe('isMsg', () => {
 })
 
 describe('image variant canonicalization and quality ranking', () => {
+  const imageAssetKey = (url: string) => parseImageVariant(url).key
   const rank = (url: string, extra: { actualWidth?: number; actualHeight?: number; srcsetWidth?: number } = {}) => ({
     url,
     variant: parseImageVariant(url),
@@ -175,6 +185,18 @@ describe('image variant canonicalization and quality ranking', () => {
     expect(imageAssetKey('https://example.com/anim.mp4')).not.toBe(imageAssetKey('https://example.com/anim.jpg'))
     expect(imageAssetKey('https://example.com/anim.mp4')).not.toBe(imageAssetKey('https://example.com/anim.gif'))
     expect(imageAssetKey('https://example.com/clip-300x200.mp4')).toBe(imageAssetKey('https://example.com/clip.mp4'))
+    // Conservative canonicalization: avoid false merges on generic params, non-Cloudinary paths, content transforms, and size-label assets.
+    expect(imageAssetKey('https://example.com/img.php?s=101')).not.toBe(imageAssetKey('https://example.com/img.php?s=102'))
+    expect(imageAssetKey('https://example.com/icon.php?name=small')).not.toBe(imageAssetKey('https://example.com/icon.php?name=large'))
+    expect(imageAssetKey('https://example.com/v1/c_123/photo.jpg')).not.toBe(imageAssetKey('https://example.com/v1/c_456/photo.jpg'))
+    expect(imageAssetKey('https://res.cloudinary.com/demo/image/upload/e_grayscale,w_400/v1/cat.jpg')).not.toBe(
+      imageAssetKey('https://res.cloudinary.com/demo/image/upload/v1/cat.jpg'),
+    )
+    expect(imageAssetKey('https://res.cloudinary.com/demo/image/upload/c_crop,w_400,h_400/v1/cat.jpg')).not.toBe(
+      imageAssetKey('https://res.cloudinary.com/demo/image/upload/v1/cat.jpg'),
+    )
+    expect(imageAssetKey('https://example.com/shirt_small.jpg')).not.toBe(imageAssetKey('https://example.com/shirt_large.jpg'))
+    expect(imageAssetKey('https://example.com/ui_sm.png')).not.toBe(imageAssetKey('https://example.com/ui_lg.png'))
   })
 
   it('ranks higher-quality variants above lower-quality ones', () => {
@@ -241,5 +263,27 @@ describe('image variant canonicalization and quality ranking', () => {
         rank('https://cdn.example.com/photo.jpg?w=1200&q=60'),
       ),
     ).toBeGreaterThan(0)
+
+    // Loaded original still beats an upscaling proxy and WordPress Photon wrapper
+    expect(
+      compareImageQuality(
+        rank('https://site.com/hero.jpg', { actualWidth: 400, actualHeight: 300 }),
+        rank('https://site.com/_next/image?url=%2Fhero.jpg&w=1920&q=75'),
+      ),
+    ).toBeGreaterThan(0)
+    expect(
+      compareImageQuality(
+        rank('https://site.com/wp-content/hero.jpg'),
+        rank('https://i0.wp.com/site.com/wp-content/hero.jpg'),
+      ),
+    ).toBeGreaterThan(0)
+
+    // Transitivity: no order-dependent cycles between original, numeric resize, and named tier
+    const orig = rank('https://example.com/photo.jpg', { actualWidth: 900, actualHeight: 600 })
+    const large = rank('https://example.com/photo_large.jpg')
+    const w1000 = rank('https://example.com/photo-1000w.jpg')
+    expect(compareImageQuality(orig, large)).toBeGreaterThan(0)
+    expect(compareImageQuality(large, w1000)).toBeGreaterThan(0)
+    expect(compareImageQuality(orig, w1000)).toBeGreaterThan(0)
   })
 })

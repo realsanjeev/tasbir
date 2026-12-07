@@ -18,8 +18,16 @@ const withJobs = <T>(fn: (jobs: Job[]) => T) =>
     return result
   })
 
-/** Jobs between downloads.download() and its id being stored; onDeterminingFilename can fire in that gap. */
-const starting = new Map<string, Job>()
+/** Jobs between downloads.download() and its id being persisted; onDeterminingFilename can fire in that gap. */
+const starting: Job[] = []
+
+const MAX_HISTORY_DATA_URL = 4096
+
+function compactForHistory(job: Job): Job {
+  if (!job.url.startsWith('data:') || job.url.length <= MAX_HISTORY_DATA_URL) return job
+  const comma = job.url.indexOf(',')
+  return { ...job, url: comma > 0 ? `${job.url.slice(0, comma + 1)}omitted` : '' }
+}
 
 export async function enqueue(items: DownloadRequest[], origin: Job['origin'], tabId?: number): Promise<void> {
   const rejected: Job[] = []
@@ -35,6 +43,49 @@ export async function enqueue(items: DownloadRequest[], origin: Job['origin'], t
   await pump()
 }
 
+/** Reconcile in-flight jobs left behind if the service worker restarted or missed a download event. */
+async function reconcile(): Promise<void> {
+  const finished: Job[] = []
+  const wrongTypeIds: number[] = []
+  await serial(async () => {
+    const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: Job[] }
+    if (!jobs.some((j) => j.state === 'downloading')) return
+    const kept: Job[] = []
+    for (const j of jobs) {
+      if (j.state !== 'downloading' || starting.some((s) => s.id === j.id)) {
+        kept.push(j)
+        continue
+      }
+      if (j.downloadId === undefined) {
+        kept.push({ ...j, state: 'queued' })
+        continue
+      }
+      const [item] = await chrome.downloads.search({ id: j.downloadId })
+      if (!item) {
+        finished.push({ ...j, state: 'failed', error: 'cancelled' })
+      } else if (item.state === 'in_progress') {
+        kept.push(j)
+      } else if (item.state === 'complete') {
+        if (mimeMatches(j.kind, item.mime, item.filename || j.filename)) {
+          finished.push({ ...j, state: 'done', ...(item.fileSize ? { bytes: item.fileSize } : {}) })
+        } else {
+          finished.push({ ...j, state: 'failed', error: 'wrong-type' })
+          wrongTypeIds.push(j.downloadId)
+        }
+      } else {
+        finished.push({ ...j, state: 'failed', error: mapInterrupt(item.error, item.url || j.url) })
+      }
+    }
+    await chrome.storage.session.set({ jobs: kept })
+  })
+  if (finished.length) await finishMany(finished)
+  for (const id of wrongTypeIds) {
+    await chrome.downloads.removeFile(id).catch(() => {})
+    await chrome.downloads.erase({ id }).catch(() => {})
+  }
+  await pump()
+}
+
 async function pump(): Promise<void> {
   const next = await withJobs((jobs) => {
     const free = CONCURRENCY - jobs.filter((j) => j.state === 'downloading').length
@@ -46,7 +97,7 @@ async function pump(): Promise<void> {
 }
 
 async function start(job: Job): Promise<void> {
-  starting.set(job.url, job)
+  starting.push(job)
   notify(job)
   try {
     const downloadId = await chrome.downloads.download({ url: job.url, conflictAction: 'uniquify', saveAs: false })
@@ -57,11 +108,12 @@ async function start(job: Job): Promise<void> {
   } catch {
     await complete((j) => j.id === job.id, () => ({ state: 'failed', error: 'unsupported-url' }))
   } finally {
-    starting.delete(job.url)
+    const idx = starting.indexOf(job)
+    if (idx >= 0) starting.splice(idx, 1)
   }
 }
 
-type Outcome = { state: JobState; error?: DownloadError | undefined; bytes?: number | undefined }
+type Outcome = { state: JobState; error?: DownloadError | undefined; bytes?: number | undefined; downloadId?: number | undefined }
 
 async function complete(match: (j: Job) => boolean, decide: (j: Job) => Outcome): Promise<Job | null> {
   const job = await withJobs((jobs) => {
@@ -69,7 +121,13 @@ async function complete(match: (j: Job) => boolean, decide: (j: Job) => Outcome)
     if (i < 0) return null
     const [j] = jobs.splice(i, 1)
     const o = decide(j!)
-    return { ...j!, state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.bytes ? { bytes: o.bytes } : {}) }
+    return {
+      ...j!,
+      state: o.state,
+      ...(o.downloadId !== undefined ? { downloadId: o.downloadId } : {}),
+      ...(o.error ? { error: o.error } : {}),
+      ...(o.bytes ? { bytes: o.bytes } : {}),
+    }
   })
   if (job) {
     await finish(job)
@@ -79,9 +137,16 @@ async function complete(match: (j: Job) => boolean, decide: (j: Job) => Outcome)
 }
 
 async function finishMany(done: Job[]): Promise<void> {
+  const entries = done.map(compactForHistory).toReversed()
   await serial(async () => {
     const { history = [] } = (await chrome.storage.local.get('history')) as { history?: Job[] }
-    await chrome.storage.local.set({ history: [...done.toReversed(), ...history].slice(0, HISTORY_CAP) })
+    const next = [...entries, ...history].slice(0, HISTORY_CAP)
+    try {
+      await chrome.storage.local.set({ history: next })
+    } catch {
+      const reduced = next.length > 1 ? next.slice(0, Math.max(1, Math.floor(next.length / 2))) : next
+      await chrome.storage.local.set({ history: reduced }).catch(() => {})
+    }
   })
   for (const j of done) notify(j)
 }
@@ -104,15 +169,18 @@ export async function onChanged(delta: chrome.downloads.DownloadDelta): Promise<
   const ours = (j: Job) => j.downloadId === delta.id || (j.downloadId === undefined && j.state === 'downloading' && j.url === item?.url)
   // MIME is judged on completion, not at filename time: cancelling early raced Chrome's own HTTP-error
   // interrupt (error pages are text/*) and hid the real 403/404.
-  // ponytail: a wrong-type body downloads fully before deletion; fine for login/error pages, revisit if big ones show up.
-  const job = await complete(ours, (j): Outcome =>
-    state === 'complete'
-      ? mimeMatches(j.kind, item?.mime) ? { state: 'done', bytes: item?.fileSize } : { state: 'failed', error: 'wrong-type' }
-      : { state: 'failed', error: mapInterrupt(item?.error ?? delta.error?.current, item?.url ?? '') },
-  )
+  // shortcut: a wrong-type body downloads fully before deletion; fine for login/error pages, revisit if big ones show up.
+  const job = await complete(ours, (j): Outcome => {
+    const downloadId = j.downloadId ?? delta.id
+    return state === 'complete'
+      ? mimeMatches(j.kind, item?.mime, item?.filename || j.filename)
+        ? { state: 'done', bytes: item?.fileSize, downloadId }
+        : { state: 'failed', error: 'wrong-type', downloadId }
+      : { state: 'failed', error: mapInterrupt(item?.error ?? delta.error?.current, item?.url ?? j.url), downloadId }
+  })
   if (job?.error === 'wrong-type') {
     await chrome.downloads.removeFile(delta.id).catch(() => {})
-    await chrome.downloads.erase({ id: delta.id })
+    await chrome.downloads.erase({ id: delta.id }).catch(() => {})
   }
 }
 
@@ -128,9 +196,11 @@ export function chooseFilename(chromeName: string, job: Job, mime: string | unde
 
 /** Name our downloads; Chrome has already parsed Content-Disposition into item.filename. */
 export function onDeterminingFilename(item: chrome.downloads.DownloadItem, suggest: (s?: chrome.downloads.FilenameSuggestion) => void): true {
+  // Capture any in-flight start synchronously before awaiting storage so start()'s finally cannot race past us.
+  const pending = starting.find((j) => j.url === item.url)
   void (async () => {
     const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: Job[] }
-    const job = starting.get(item.url) ?? jobs.find((j) => j.downloadId === item.id)
+    const job = jobs.find((j) => j.downloadId === item.id) ?? pending ?? starting.find((j) => j.url === item.url)
     if (!job) return suggest() // not ours: Chrome's default
     const { folder } = await getSettings()
     suggest({ filename: chooseFilename(item.filename, job, item.mime, folder), conflictAction: 'uniquify' })
@@ -138,8 +208,8 @@ export function onDeterminingFilename(item: chrome.downloads.DownloadItem, sugge
   return true
 }
 
-// A worker restart may leave queued jobs behind; resume them.
-void pump()
+// A worker restart may leave queued or orphaned downloading jobs behind; reconcile and resume them.
+void reconcile()
 
 // Listeners registered synchronously at top level so they fire after a cold start.
 chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {

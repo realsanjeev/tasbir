@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { DEFAULT_SETTINGS, type Job, type Msg, type Resource, type ScanResult, type Settings } from '../shared/types'
+import { DOC_EXT } from '../shared/url'
 import { fileType, formatBytes, hostOf } from './format'
 import { send, targetTabId, useStored } from './hooks'
 import { JobStatus } from './JobStatus'
 import { SettingsPanel } from './SettingsPanel'
 import { Row, Thumb } from './ResourceRow'
 
-export { fileType, formatBytes }
-
 /** Popup lists more than the overlay does, but still skips icons and tracking pixels. */
 const POPUP_MIN_SIZE = 32
-const HEAD_LIMIT = 100
+const HEAD_LIMIT = 40
+
+const canProbeHead = (r: Resource) => {
+  if (!r.url.startsWith('http')) return false
+  if (r.kind === 'image') return true
+  try {
+    return DOC_EXT.test(new URL(r.url).pathname)
+  } catch {
+    return false
+  }
+}
 
 type View = 'image' | 'document' | 'history' | 'settings'
 const VIEWS: View[] = ['image', 'document', 'history', 'settings']
@@ -31,6 +40,7 @@ export function App() {
   const [showError, setShowError] = useState<Record<string, string>>({})
   const [announcement, setAnnouncement] = useState('')
   const scanSeq = useRef(0)
+  const probedUrls = useRef<Set<string>>(new Set())
   const pendingDims = useRef<Record<string, [number, number]>>({})
   const dimsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const selectAllRef = useRef<HTMLInputElement>(null)
@@ -66,6 +76,7 @@ export function App() {
       if (seq !== scanSeq.current) return
       setScan(result)
       setSelected(new Set())
+      probedUrls.current.clear()
       setSizes({})
       clearTimeout(dimsTimer.current)
       dimsTimer.current = undefined
@@ -94,10 +105,13 @@ export function App() {
     }
   }, [scan])
 
-  // Best-effort size/type via CORS HEAD; servers without CORS just show no size.
+  // Best-effort size via CORS HEAD on demand for the active tab (skipping extensionless export endpoints).
   useEffect(() => {
+    if (view !== 'image' && view !== 'document') return
     const ac = new AbortController()
-    const queue = (scan?.resources ?? []).filter((r) => r.url.startsWith('http')).slice(0, HEAD_LIMIT)
+    const queue = (scan?.resources ?? [])
+      .filter((r) => r.kind === view && canProbeHead(r) && !probedUrls.current.has(r.url))
+      .slice(0, HEAD_LIMIT)
     if (!queue.length) return
     let pending: Record<string, number> = {}
     let pendingCount = 0
@@ -116,6 +130,7 @@ export function App() {
         const url = r.url
         try {
           const res = await fetch(url, { method: 'HEAD', credentials: 'omit', signal: ac.signal })
+          probedUrls.current.add(url)
           const len = Number(res.headers.get('content-length'))
           if (res.ok && len) {
             pending[url] = len
@@ -123,7 +138,7 @@ export function App() {
             if (!timer) timer = setTimeout(flushSizes, 60)
           }
         } catch {
-          /* CORS or network: size unknown */
+          if (!ac.signal.aborted) probedUrls.current.add(url)
         }
       }
     }
@@ -132,7 +147,7 @@ export function App() {
       ac.abort()
       clearTimeout(timer)
     }
-  }, [scan])
+  }, [scan, view])
 
   useEffect(() => () => clearTimeout(dimsTimer.current), [])
 
@@ -244,7 +259,7 @@ export function App() {
     if (j.downloadId === undefined) return
     try {
       const found = await chrome.downloads.search({ id: j.downloadId })
-      if (found.length > 0 && found[0]?.exists === false) {
+      if (found.length === 0 || found[0]?.exists === false) {
         setShowError((prev) => ({ ...prev, [j.id]: 'File was moved or deleted' }))
         setAnnouncement(`${j.filename} was moved or deleted.`)
         return
@@ -579,7 +594,7 @@ export function App() {
                             Show
                           </button>
                         )}
-                        {j.state === 'failed' && (
+                        {j.state === 'failed' && j.url && !j.url.endsWith(',omitted') && (
                           <button
                             type="button"
                             className="ghost"

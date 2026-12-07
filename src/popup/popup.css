@@ -94,9 +94,6 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
   overflow-x: auto;
   scrollbar-width: none;
 }
-@supports not (scrollbar-width: none) {
-  .tablist::-webkit-scrollbar { display: none; }
-}
 .tablist button {
   display: inline-flex;
   align-items: center;

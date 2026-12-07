@@ -88,6 +88,36 @@ const HOST_STYLE: [string, string][] = [
   ['visibility', 'visible'], ['transform', 'none'], ['filter', 'none'], ['clip-path', 'none'], ['contain', 'none'],
 ]
 
+/** Pierce open shadow roots (excluding our own host) so images inside web components are hit-tested. */
+function deepElementsFromPoint(x: number, y: number, skip?: Element): Element[] {
+  const out: Element[] = []
+  const seen = new Set<Element>()
+  const visit = (root: Document | ShadowRoot): boolean => {
+    if (typeof root.elementsFromPoint !== 'function') return false
+    for (const el of root.elementsFromPoint(x, y)) {
+      if (seen.has(el)) continue
+      seen.add(el)
+      if (el === skip) {
+        if (out.length === 0) return true
+        out.push(el)
+        continue
+      }
+      if (el.shadowRoot && visit(el.shadowRoot)) return true
+      out.push(el)
+    }
+    return false
+  }
+  if (visit(document)) return [skip!]
+  return out
+}
+
+/** Walk up through light DOM and shadow hosts so clipping ancestors outside shadow roots are respected. */
+function parentInTree(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement
+  const root = el.getRootNode()
+  return root instanceof ShadowRoot ? root.host : null
+}
+
 /** Intersect a rect with viewport and clipping ancestors; returns null early if unqualified or clipped below button size. */
 function visibleBounds(el: Element, vw: number, vh: number, minSize: number) {
   const r = el.getBoundingClientRect()
@@ -97,7 +127,7 @@ function visibleBounds(el: Element, vw: number, vh: number, minSize: number) {
   let top = Math.max(r.top, 0)
   let bottom = Math.min(r.bottom, vh)
   if (right - left < BTN || bottom - top < BTN) return null
-  for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+  for (let p = parentInTree(el); p && p !== document.body && p !== document.documentElement; p = parentInTree(p)) {
     const cs = getComputedStyle(p)
     const clipX = CLIP_OVERFLOW.test(cs.overflowX)
     const clipY = CLIP_OVERFLOW.test(cs.overflowY)
@@ -171,6 +201,8 @@ export function startOverlay(initial: Settings) {
   let lastTop = Number.NaN
   let lastLeft = Number.NaN
   const states = new Map<string, { state: JobState; error?: DownloadError | undefined }>()
+  /** Remember upgraded full-res URLs per element (keyed by raw thumbnail URL so recycled nodes reset). */
+  const resolvedUrls = new WeakMap<Element, { raw: string; url: string }>()
 
   function positionTip(top: number, left: number) {
     if (tip.hidden) return
@@ -241,9 +273,9 @@ export function startOverlay(initial: Settings) {
 
   function startTracking(el: Element) {
     stopTracking()
-    mo.observe(document.documentElement, { childList: true, subtree: true })
+    if (el.parentNode) mo.observe(el.parentNode, { childList: true })
     ro?.observe(el)
-    // Low-frequency fallback for CSS/JS-driven carousels that transform without mutating DOM or scrolling.
+    // Low-frequency fallback for CSS/JS-driven carousels or ancestor removals without mutating the immediate parent.
     idleTimer = setInterval(() => {
       if (!target) return stopTracking()
       if (place() === 'gone') setTarget(null)
@@ -253,17 +285,22 @@ export function startOverlay(initial: Settings) {
   function setTarget(t: Target | null) {
     if (t && target && t.el === target.el && t.url === targetRawUrl) return
     if (!t && !target) return
-    target = t
     targetRawUrl = t?.url ?? ''
-    button.hidden = !t
-    if (!t) {
+    if (t) {
+      const remembered = resolvedUrls.get(t.el)
+      target = remembered && remembered.raw === t.url ? { el: t.el, url: remembered.url } : t
+    } else {
+      target = null
+    }
+    button.hidden = !target
+    if (!target) {
       tip.hidden = true
       lastTop = Number.NaN
       lastLeft = Number.NaN
       stopTracking()
     } else {
       if (!host.isConnected) document.documentElement.append(host) // page re-rendered <html> children
-      startTracking(t.el)
+      startTracking(target.el)
     }
     render()
   }
@@ -301,7 +338,7 @@ export function startOverlay(initial: Settings) {
     raf = 0
     if (dirty && !focusMode && x >= 0) {
       dirty = false
-      const stack = document.elementsFromPoint(x, y)
+      const stack = deepElementsFromPoint(x, y, host)
       if (stack[0] !== host) setTarget(pickTarget(stack, settings.minSize, host))
     }
     if (target) {
@@ -340,8 +377,9 @@ export function startOverlay(initial: Settings) {
     if (target) schedule()
   }, on)
   document.addEventListener('focusin', (e) => {
-    if (e.target === host) return
-    const t = e.target instanceof Element ? focusTarget(e.target, settings.minSize) : null
+    const focused = e.composedPath()[0] ?? e.target
+    if (focused === host) return
+    const t = focused instanceof Element ? focusTarget(focused, settings.minSize) : null
     if (t) {
       focusMode = true
       setTarget(t)
@@ -384,6 +422,7 @@ export function startOverlay(initial: Settings) {
     const url = bestPageImageUrl(target.el) ?? target.url // re-read & upgrade to highest-res page variant
     const t = target
     t.url = url
+    resolvedUrls.set(t.el, { raw: targetRawUrl || url, url })
     const prev = states.get(url)?.state
     if (prev === 'queued' || prev === 'downloading') return true
     states.set(url, { state: 'queued' })

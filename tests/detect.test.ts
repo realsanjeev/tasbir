@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bestImageUrl, scan, tooSmall, unwrapViewer } from '../src/content/detect'
+import { bestImageUrl, bestPageImageUrl, scan, tooSmall, unwrapViewer } from '../src/content/detect'
 
 function load(name: string) {
   const html = readFileSync(`tests/fixtures/${name}`, 'utf8')
@@ -32,11 +32,49 @@ describe('image detectors', () => {
     expect(urls.some((u) => u.startsWith('blob:'))).toBe(false)
   })
 
-  it('assigns filenames from the URL', () => {
+  it('assigns filenames from the URL and avoids inheriting thumbnail dimensions for upgraded images', () => {
     load('images.html')
-    const r = scan(document, 32).resources.find((x) => x.url.endsWith('/img/zoom-full.jpg'))
-    expect(r?.filename).toBe('zoom-full.jpg')
-    expect(r?.width).toBe(400)
+    const res = scan(document, 32).resources
+    const plain = res.find((x) => x.url.endsWith('/img/plain.jpg'))
+    expect(plain?.width).toBe(400)
+    const zoom = res.find((x) => x.url.endsWith('/img/zoom-full.jpg'))
+    expect(zoom?.filename).toBe('zoom-full.jpg')
+    expect(zoom?.width).toBeUndefined()
+  })
+
+  it('keeps linked full-size images even when the inner thumbnail is below minSize', () => {
+    document.documentElement.innerHTML = `
+      <head><title>Thumbs</title></head>
+      <body>
+        <a href="/img/full-4k.jpg"><img src="/img/tiny.jpg" width="24" height="24"></a>
+      </body>
+    `
+    const urls = scan(document, 32).resources.filter((r) => r.kind === 'image').map((r) => r.url)
+    expect(urls).toContain(`${B}/img/full-4k.jpg`)
+  })
+
+  it('handles mixed x and w srcset descriptors across <picture> sources', () => {
+    document.documentElement.innerHTML = `
+      <head><title>Mixed</title></head>
+      <body>
+        <picture>
+          <source type="image/avif" srcset="/img/retina.avif 2x">
+          <img src="/img/fallback.jpg" srcset="/img/small.jpg 400w" width="400" height="300">
+        </picture>
+      </body>
+    `
+    expect(bestImageUrl(document.querySelector('img')!)).toBe(`${B}/img/retina.avif`)
+  })
+
+  it('detects images and documents inside open Shadow DOM', () => {
+    document.documentElement.innerHTML = '<head><title>Shadow</title></head><body><div id="host"></div></body>'
+    const host = document.getElementById('host')!
+    const sr = host.attachShadow({ mode: 'open' })
+    sr.innerHTML = '<img id="simg" src="/shadow/photo-300x200.jpg" width="300" height="200"><a href="/shadow/photo.jpg">Full</a><a href="/shadow/spec.pdf">Spec</a>'
+    const res = scan(document, 32).resources
+    expect(res.find((r) => r.kind === 'image')?.url).toBe(`${B}/shadow/photo.jpg`)
+    expect(res.find((r) => r.kind === 'document')?.url).toBe(`${B}/shadow/spec.pdf`)
+    expect(bestPageImageUrl(sr.getElementById('simg')!)).toBe(`${B}/shadow/photo.jpg`)
   })
 
   it('bestImageUrl handles background images and returns null for plain elements', () => {
@@ -154,9 +192,14 @@ describe('document detectors', () => {
     expect(scan(document, 32).resources.find((r) => r.url.includes('Annual'))?.filename).toBe('Annual Report.PDF')
   })
 
-  it('unwrapViewer leaves non-viewer URLs alone', () => {
+  it('unwrapViewer leaves non-viewer URLs alone and does not fabricate relative document URLs from links or iframes', () => {
     expect(unwrapViewer('https://a.com/page?url=https%3A%2F%2Fb.com%2Fx.html')).toBe('https://a.com/page?url=https%3A%2F%2Fb.com%2Fx.html')
+    expect(unwrapViewer('https://github.com/org/repo/blame?file=README.txt')).toBe('https://github.com/org/repo/blame?file=README.txt')
+    expect(unwrapViewer('https://example.com/diff?doc=notes.pdf')).toBe('https://example.com/diff?doc=notes.pdf')
     expect(unwrapViewer('nonsense')).toBe('nonsense')
+
+    document.documentElement.innerHTML = '<head><title>Embed</title></head><body><iframe src="https://codesandbox.io/s/abc?file=README.txt"></iframe></body>'
+    expect(scan(document, 32).resources.filter((r) => r.kind === 'document')).toEqual([])
   })
 })
 
