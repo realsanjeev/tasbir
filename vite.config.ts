@@ -33,5 +33,5 @@ export default defineConfig(({ mode }) => ({
       },
     },
   ],
-  test: { environment: 'jsdom', include: ['tests/**/*.test.ts?(x)'] },
+  test: { environment: 'jsdom', include: ['tests/**/*.test.ts?(x)'], setupFiles: ['tests/setup.ts'] },
 }))

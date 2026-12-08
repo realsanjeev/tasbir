@@ -7,9 +7,9 @@ export function fileType(r: Pick<Resource, 'url' | 'filename' | 'kind'>): string
 }
 
 export function formatBytes(n: number | undefined): string {
-  if (!n) return ''
+  if (!n || n <= 0) return ''
   const units = ['B', 'KB', 'MB', 'GB']
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1)
+  const i = Math.max(0, Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1))
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 

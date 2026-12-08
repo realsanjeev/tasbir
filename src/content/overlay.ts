@@ -59,22 +59,35 @@ const ICONS: Record<View, string> = {
 }
 
 const CSS = `
-button{position:fixed;top:0;left:0;width:${BTN}px;height:${BTN}px;margin:0;padding:0;border:1px solid rgba(255,255,255,.28);
-  border-radius:8px;display:grid;place-items:center;background:rgba(17,24,39,.88);color:#fff;opacity:.86;cursor:pointer;
-  pointer-events:auto;box-shadow:0 2px 6px rgba(0,0,0,.45);transition:opacity .15s,transform .12s,background-color .15s}
+:host{
+  --bg:rgb(17 24 39 / 88%);
+  --bg-tip:rgb(17 24 39 / 94%);
+  --fg:#fff;
+  --border:rgb(255 255 255 / 28%);
+  --border-tip:rgb(255 255 255 / 24%);
+  --accent:#60a5fa;
+  --ok:rgb(21 128 61 / 95%);
+  --bad:rgb(185 28 28 / 95%);
+  --bad-tip:rgb(153 27 27 / 96%);
+  --shadow:0 2px 6px rgb(0 0 0 / 45%);
+  --shadow-tip:0 2px 6px rgb(0 0 0 / 35%);
+}
+button{position:fixed;top:0;left:0;width:${BTN}px;height:${BTN}px;margin:0;padding:0;border:1px solid var(--border);
+  border-radius:8px;display:grid;place-items:center;background:var(--bg);color:var(--fg);opacity:.86;cursor:pointer;
+  pointer-events:auto;box-shadow:var(--shadow);transition:opacity .15s,transform .12s,background-color .15s}
 button:hover,button:focus-visible{opacity:1}
 button:active{transform:scale(.94)}
-button:focus-visible{outline:2px solid #60a5fa;outline-offset:2px}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button[hidden]{display:none}
-button[data-state=done]{background:rgba(21,128,61,.95);opacity:1}
-button[data-state=failed]{background:rgba(185,28,28,.95);opacity:1}
+button[data-state=done]{background:var(--ok);opacity:1}
+button[data-state=failed]{background:var(--bad);opacity:1}
 button[data-state=busy]{opacity:1;cursor:progress}
 button[data-state=busy] svg{animation:spin 1s linear infinite}
 svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .tip{box-sizing:border-box;position:fixed;top:0;left:0;max-width:min(300px,calc(100vw - 16px));padding:5px 8px;border-radius:6px;
-  border:1px solid rgba(255,255,255,.24);background:rgba(17,24,39,.94);color:#fff;font:12px/1.35 system-ui,sans-serif;
-  white-space:normal;overflow-wrap:anywhere;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.35)}
-.tip[data-tone=failed]{background:rgba(153,27,27,.96)}
+  border:1px solid var(--border-tip);background:var(--bg-tip);color:var(--fg);font:12px/1.35 system-ui,sans-serif;
+  white-space:normal;overflow-wrap:anywhere;pointer-events:none;box-shadow:var(--shadow-tip)}
+.tip[data-tone=failed]{background:var(--bad-tip)}
 .tip[hidden]{display:none}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -93,7 +106,6 @@ function deepElementsFromPoint(x: number, y: number, skip?: Element): Element[] 
   const out: Element[] = []
   const seen = new Set<Element>()
   const visit = (root: Document | ShadowRoot): boolean => {
-    if (typeof root.elementsFromPoint !== 'function') return false
     for (const el of root.elementsFromPoint(x, y)) {
       if (seen.has(el)) continue
       seen.add(el)
@@ -157,8 +169,9 @@ export function startOverlay(initial: Settings) {
   const host = document.createElement('resource-saver-overlay')
   for (const [k, v] of HOST_STYLE) host.style.setProperty(k, v, 'important')
   const root = host.attachShadow({ mode: 'closed' })
-  const style = document.createElement('style')
-  style.textContent = CSS
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(CSS)
+  root.adoptedStyleSheets = [sheet]
   const button = document.createElement('button')
   button.type = 'button'
   button.tabIndex = -1
@@ -177,18 +190,23 @@ export function startOverlay(initial: Settings) {
   const live = document.createElement('span')
   live.className = 'sr'
   live.setAttribute('role', 'status')
-  root.append(style, button, tip, live)
+  root.append(button, tip, live)
   document.documentElement.append(host)
 
-  // Fetch the user's actual configured shortcut from the service worker (falls back to Alt+Shift+D).
-  void Promise.resolve(chrome.runtime.sendMessage({ type: 'getShortcut' } satisfies Msg))
-    .then((res) => {
-      if (typeof res === 'string') {
-        shortcut = res
-        if (focusMode && target) render()
-      }
-    })
-    .catch(() => {})
+  // Fetch the user's configured shortcut lazily on first focus so page loads don't wake the service worker.
+  let shortcutLoaded = false
+  function loadShortcut() {
+    if (shortcutLoaded) return
+    shortcutLoaded = true
+    void chrome.runtime.sendMessage({ type: 'getShortcut' } satisfies Msg)
+      .then((res) => {
+        if (typeof res === 'string') {
+          shortcut = res
+          if (focusMode && target) render()
+        }
+      })
+      .catch(() => {})
+  }
 
   let target: Target | null = null
   let targetRawUrl = ''
@@ -260,11 +278,11 @@ export function startOverlay(initial: Settings) {
   const mo = new MutationObserver(() => {
     if (target) schedule()
   })
-  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (target) schedule() }) : null
+  const ro = new ResizeObserver(() => { if (target) schedule() })
 
   function stopTracking() {
     mo.disconnect()
-    ro?.disconnect()
+    ro.disconnect()
     if (idleTimer !== undefined) {
       clearInterval(idleTimer)
       idleTimer = undefined
@@ -274,7 +292,7 @@ export function startOverlay(initial: Settings) {
   function startTracking(el: Element) {
     stopTracking()
     if (el.parentNode) mo.observe(el.parentNode, { childList: true })
-    ro?.observe(el)
+    ro.observe(el)
     // Low-frequency fallback for CSS/JS-driven carousels or ancestor removals without mutating the immediate parent.
     idleTimer = setInterval(() => {
       if (!target) return stopTracking()
@@ -365,7 +383,11 @@ export function startOverlay(initial: Settings) {
   // Only a real exit from the window (relatedTarget null). Chrome also fires pointerleave on <html> when the
   // pointer enters our shadow host, which would hide the button just as the user reaches it.
   document.documentElement.addEventListener('pointerleave', (e) => {
-    if (!focusMode && e.relatedTarget === null) setTarget(null)
+    if (e.relatedTarget === null) {
+      x = -1
+      y = -1
+      if (!focusMode) setTarget(null)
+    }
   }, on)
   addEventListener('scroll', () => {
     dirty = true
@@ -381,6 +403,7 @@ export function startOverlay(initial: Settings) {
     if (focused === host) return
     const t = focused instanceof Element ? focusTarget(focused, settings.minSize) : null
     if (t) {
+      loadShortcut()
       focusMode = true
       setTarget(t)
       render()
@@ -400,7 +423,6 @@ export function startOverlay(initial: Settings) {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && target) reset()
   }, on)
-  addEventListener('popstate', reset, on)
   ;(globalThis as { navigation?: EventTarget }).navigation?.addEventListener('navigatesuccess', reset, on)
 
   // Our button is not inside the page's link, so it can't activate it; stopping propagation keeps
@@ -427,7 +449,9 @@ export function startOverlay(initial: Settings) {
     if (prev === 'queued' || prev === 'downloading') return true
     states.set(url, { state: 'queued' })
     render()
-    requestDownload(url).catch(() => onJobUpdate({ url, state: 'failed', error: 'unknown' }))
+    void requestDownload(url).catch(() => false).then((ok) => {
+      if (ok !== true) onJobUpdate({ url, state: 'failed', error: 'unknown' })
+    })
     return true
   }
 

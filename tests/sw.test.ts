@@ -122,18 +122,21 @@ describe('download queue', () => {
     expect(c.tabs.sendMessage).toHaveBeenCalledWith(9, expect.objectContaining({ type: 'jobUpdate', url: bigDataUrl, state: 'done' }))
   })
 
-  it('trims history by half of its actual length when storage.local quota is exceeded with fewer than 100 items', async () => {
-    const existing = Array.from({ length: 10 }, (_, i) => ({ ...req(i + 2), id: `old${i}`, state: 'done', origin: 'popup', time: i }))
-    await c.storage.local.set({ history: existing })
-    c.storage.local.set.mockImplementationOnce(async () => {
-      throw new Error('QUOTA_BYTES quota exceeded')
-    })
-    await sw.enqueue([req(1)], 'popup')
+  it('drops oversized http and page URLs from history so HISTORY_CAP entries always fit', async () => {
+    const longUrl = `https://example.com/a.jpg?q=${'x'.repeat(5000)}`
+    await sw.enqueue([req(1, { url: longUrl, pageUrl: longUrl })], 'popup')
     await flush()
     await finishDownload(1, 'complete')
-    const h = await history()
-    expect(h).toHaveLength(5)
-    expect(h[0]!.url).toBe('https://example.com/img/1.jpg')
+    expect((await history())[0]).toMatchObject({ url: '', pageUrl: '', state: 'done' })
+  })
+
+  it('skips a URL already in flight for the same requester, but not for another tab', async () => {
+    await sw.enqueue([req(1), req(1)], 'popup')
+    await sw.enqueue([req(1)], 'popup')
+    await sw.enqueue([req(1)], 'overlay', 5)
+    await sw.enqueue([req(1)], 'overlay', 5)
+    await flush()
+    expect((await jobs()).map((j) => j.tabId)).toEqual([undefined, 5])
   })
 })
 
@@ -176,13 +179,13 @@ describe('filename and MIME check', () => {
 
   it('keeps custom filename/folder even when onDeterminingFilename races start() clearing starting', async () => {
     await c.storage.sync.set({ settings: { folder: 'Shots' } })
-    let releaseGet!: () => void
+    const gate = Promise.withResolvers<void>()
     const realGet = c.storage.session.get.getMockImplementation()!
     const suggest = vi.fn()
     c.downloads.download.mockImplementationOnce(async ({ url }: { url: string }) => {
       c.downloads._items.set(55, { id: 55, url, filename: 'download', mime: 'image/jpeg', state: 'in_progress', fileSize: 0 } as unknown as chrome.downloads.DownloadItem)
       c.storage.session.get.mockImplementationOnce(async (k?: string) => {
-        await new Promise<void>((r) => { releaseGet = r })
+        await gate.promise
         return realGet(k)
       })
       sw.onDeterminingFilename({ id: 55, url, filename: 'download', mime: 'image/jpeg' } as chrome.downloads.DownloadItem, suggest)
@@ -190,7 +193,7 @@ describe('filename and MIME check', () => {
     })
     await sw.enqueue([req(1, { filename: 'sunset.jpg' })], 'popup')
     await flush()
-    releaseGet()
+    gate.resolve()
     await flush()
     expect(suggest).toHaveBeenCalledWith({ filename: 'Shots/sunset.jpg', conflictAction: 'uniquify' })
   })
@@ -209,5 +212,49 @@ describe('filename and MIME check', () => {
     await flush()
     await finishDownload(1, 'interrupted', 'SERVER_FORBIDDEN', 'text/plain')
     expect((await history())[0]).toMatchObject({ state: 'failed', error: 'forbidden' })
+  })
+
+  it('omits bytes when Chrome reports unknown fileSize (-1)', async () => {
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    const item = c.downloads._items.get(1)!
+    Object.assign(item, { state: 'complete', mime: 'image/jpeg', fileSize: -1 })
+    await sw.onChanged({ id: 1, state: { current: 'complete' } } as chrome.downloads.DownloadDelta)
+    await flush()
+    expect((await history())[0]!.bytes).toBeUndefined()
+  })
+
+  it('still calls suggest() if storage throws inside onDeterminingFilename', async () => {
+    c.storage.session.get.mockRejectedValueOnce(new Error('storage unavailable'))
+    const suggest = await determine({ id: 9, url: 'https://example.com/a.jpg', filename: 'a.jpg', mime: 'image/jpeg' })
+    expect(suggest).toHaveBeenCalledWith()
+  })
+})
+
+describe('runtime messages and commands', () => {
+  it('validates sender and message shape, handles clearHistory and getShortcut, and triggers downloadFocused on command', async () => {
+    const [onMessage] = c.runtime.onMessage.listeners
+    const respondBadSender = vi.fn()
+    onMessage!({ type: 'clearHistory' }, { id: 'other-ext' }, respondBadSender)
+    expect(respondBadSender).not.toHaveBeenCalled()
+
+    await c.storage.local.set({ history: [{ ...req(1), id: 'h1', state: 'done', origin: 'popup', time: 0 }] })
+    const respondClear = vi.fn()
+    expect(onMessage!({ type: 'clearHistory' }, { id: 'ext' }, respondClear)).toBe(true)
+    await flush()
+    expect(respondClear).toHaveBeenCalledWith(true)
+    expect(await history()).toEqual([])
+
+    c.commands.getAll.mockResolvedValueOnce([{ name: 'download-image', shortcut: 'Ctrl+Shift+Y' }] as never)
+    const respondShortcut = vi.fn()
+    expect(onMessage!({ type: 'getShortcut' }, { id: 'ext' }, respondShortcut)).toBe(true)
+    await flush()
+    expect(respondShortcut).toHaveBeenCalledWith('Ctrl+Shift+Y')
+
+    const [onCommand] = c.commands.onCommand.listeners
+    onCommand!('download-image', { id: 12 })
+    await flush()
+    expect(c.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 12 }, files: ['content.js'] })
+    expect(c.tabs.sendMessage).toHaveBeenCalledWith(12, { type: 'downloadFocused' })
   })
 })

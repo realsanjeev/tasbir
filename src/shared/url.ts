@@ -1,4 +1,4 @@
-import type { DownloadError, Kind } from './types'
+import { MAX_URL_LENGTH, type DownloadError, type Kind } from './types'
 
 export const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico|tiff?|jxl|heic)$/i
 export const VIDEO_EXT = /\.(mp4|webm|m4v|mov|ogv)$/i
@@ -9,10 +9,10 @@ export function normalizeUrl(raw: string | null | undefined, base: string): stri
   if (!raw) return null
   try {
     const u = new URL(raw.trim(), base)
-    if (u.protocol === 'data:') return /^data:image\//i.test(u.href) ? u.href : null
+    if (u.protocol === 'data:') return u.href.length <= MAX_URL_LENGTH && /^data:image\//i.test(u.href) ? u.href : null
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
     u.hash = ''
-    return u.href
+    return u.href.length <= MAX_URL_LENGTH ? u.href : null
   } catch {
     return null
   }
@@ -42,8 +42,8 @@ export function parseSrcset(s: string): SrcsetEntry[] {
       j = end
     }
     i = j
-    const m = /^([\d.]+)([wxh])$/.exec(desc)
-    if (url) out.push({ url, score: m ? Number(m[1]) : 1, unit: m?.[2] === 'w' || m?.[2] === 'h' ? 'w' : 'x' })
+    const m = /^(\d+(?:\.\d+)?)([wx])$/.exec(desc)
+    if (url) out.push({ url, score: m ? Number(m[1]) : 1, unit: m?.[2] === 'w' ? 'w' : 'x' })
   }
   return out
 }
@@ -54,6 +54,7 @@ export function sanitizeFilename(name: string): string {
     .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_')
     .replace(/^[.\s]+|[.\s]+$/g, '')
     .slice(0, 150)
+    .replace(/[.\s]+$/g, '')
 }
 
 export function sanitizeFolder(folder: string): string {
@@ -85,7 +86,7 @@ const MIME_EXT: Record<string, string> = {
 
 /** Append an extension from the MIME type when the name has none. */
 export function ensureExt(name: string, mime: string | undefined): string {
-  if (/\.[a-z0-9]{2,5}$/i.test(name)) return name
+  if (/\.(?=[a-z0-9]{2,5}$)[a-z0-9]*[a-z][a-z0-9]*$/i.test(name)) return name
   const ext = mime && MIME_EXT[mime.split(';')[0]!.trim().toLowerCase()]
   return ext ? `${name}.${ext}` : name
 }
@@ -109,6 +110,7 @@ export function isSignedUrl(url: string): boolean {
 
 /** Policy check the service worker runs on every request, whatever the sender claims. */
 export function policyError(url: string): DownloadError | null {
+  if (url.length > MAX_URL_LENGTH) return 'unsupported-url'
   let u: URL
   try {
     u = new URL(url)

@@ -1,4 +1,4 @@
-import type { Resource, ScanResult } from '../shared/types'
+import { MAX_RESOURCES, type Resource, type ScanResult } from '../shared/types'
 import { DOC_EXT, IMAGE_EXT, VIDEO_EXT, filenameFromUrl, normalizeUrl, parseSrcset, policyError } from '../shared/url'
 import { compareImageQuality, parseImageVariant, type QualityCandidate } from '../shared/variants'
 
@@ -6,7 +6,6 @@ import { compareImageQuality, parseImageVariant, type QualityCandidate } from '.
 const HIRES_ATTRS = ['data-zoom-image', 'data-full', 'data-large', 'data-hi-res-src', 'data-original']
 const LAZY_SRC_ATTRS = ['data-src', 'data-lazy-src']
 const LAZY_SRCSET_ATTRS = ['data-srcset', 'data-lazy-srcset']
-const MAX_RESOURCES = 2000
 /** shortcut: computed-style scan capped; raise if real pages miss backgrounds. */
 const MAX_BG_ELEMENTS = 5000
 
@@ -39,13 +38,9 @@ const pathOf = (url: string) => {
 function buildContext(doc: Document, collectElements = true): ScanContext {
   const roots: ParentNode[] = [doc]
   const elements: Element[] = []
-  let visited = 0
   const visit = (root: ParentNode) => {
-    const nodes = root.querySelectorAll('*')
-    for (let i = 0; i < nodes.length && visited < MAX_BG_ELEMENTS; i++) {
-      const el = nodes[i]!
-      visited++
-      if (collectElements) elements.push(el)
+    for (const el of root.querySelectorAll('*')) {
+      if (collectElements && elements.length < MAX_BG_ELEMENTS) elements.push(el)
       if (el.shadowRoot) {
         roots.push(el.shadowRoot)
         visit(el.shadowRoot)
@@ -82,16 +77,30 @@ function imageMatches(img: HTMLImageElement): ImageMatch[] {
       return bw - aw
     })
     .map((e): ImageMatch => ({ url: e.url, ...(e.unit === 'w' && e.score >= 16 ? { srcsetWidth: e.score } : {}) }))
-  const src = img.currentSrc || img.getAttribute('src') || ''
+  const attrSrc = img.getAttribute('src') || ''
+  const src = img.currentSrc || attrSrc
   const placeholder = !src || src.startsWith('data:')
-  const wrap = (u: string, upgraded = false): ImageMatch => (upgraded ? { url: u, upgraded: true } : { url: u })
+  const lazy = attrs(img, LAZY_SRC_ATTRS).map((url) => ({ url }))
+  const srcMatch = src ? [{ url: src }] : []
+  // If the declared src is a higher-quality variant of the winning srcset entry (e.g. unresized original), prefer it.
+  const normAttrSrc = attrSrc && !attrSrc.startsWith('data:') ? normalizeUrl(attrSrc, img.baseURI) : null
+  if (normAttrSrc && srcsetSorted.length) {
+    const top = srcsetSorted[0]!
+    const normTop = normalizeUrl(top.url, img.baseURI)
+    if (normTop && normTop !== normAttrSrc) {
+      const sameAsCurrent = normAttrSrc === normalizeUrl(img.currentSrc, img.baseURI)
+      const qSrc = toQuality(normAttrSrc, sameAsCurrent ? img.naturalWidth : 0, sameAsCurrent ? img.naturalHeight : 0)
+      const qTop = toQuality(normTop, 0, 0, top.srcsetWidth ?? 0)
+      if (qSrc.variant.key === qTop.variant.key && compareImageQuality(qSrc, qTop) > 0) {
+        srcsetSorted.unshift({ url: attrSrc })
+      }
+    }
+  }
   return [
-    ...(link && IMAGE_EXT.test(pathOf(link)) ? [wrap(link, true)] : []),
-    ...attrs(img, HIRES_ATTRS).map((u) => wrap(u, true)),
+    ...(link && IMAGE_EXT.test(pathOf(link)) ? [{ url: link, upgraded: true }] : []),
+    ...attrs(img, HIRES_ATTRS).map((url) => ({ url, upgraded: true })),
     ...srcsetSorted,
-    ...(placeholder ? attrs(img, LAZY_SRC_ATTRS).map((u) => wrap(u)) : []),
-    ...(src ? [wrap(src)] : []),
-    ...attrs(img, LAZY_SRC_ATTRS).map((u) => wrap(u)),
+    ...(placeholder ? [...lazy, ...srcMatch] : [...srcMatch, ...lazy]),
   ]
 }
 
@@ -152,14 +161,8 @@ function videoUrls(v: HTMLVideoElement): string[] {
 function bestImageMatch(el: Element): ImageMatch | null {
   if (el instanceof HTMLImageElement) {
     for (const m of imageMatches(el)) {
-      const n = normalizeUrl(m.url, el.baseURI)
-      if (n) {
-        return {
-          url: n,
-          ...(m.srcsetWidth ? { srcsetWidth: m.srcsetWidth } : {}),
-          ...(m.upgraded ? { upgraded: true } : {}),
-        }
-      }
+      const url = normalizeUrl(m.url, el.baseURI)
+      if (url) return { ...m, url }
     }
     return null
   }

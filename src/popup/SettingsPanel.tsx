@@ -1,20 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Position, Settings } from '../shared/types'
+import type { Position, Settings, Sites } from '../shared/types'
 import { sanitizeFolder } from '../shared/url'
 
 const MIN_OVERLAY_SIZE = 32
 const MAX_OVERLAY_SIZE = 2000
 
-export function SettingsPanel({ settings, save }: { settings: Settings; save: (p: Partial<Settings>) => Promise<void> }) {
-  const [shortcut, setShortcut] = useState('')
+export type SettingsSave = (patch: Partial<Settings>) => Promise<void>
+
+export function SettingsPanel({ settings, save, sites, setSite }: {
+  settings: Settings
+  save: SettingsSave
+  sites: Sites
+  setSite: (site: string, on: boolean) => Promise<void>
+}) {
+  const [shortcut, setShortcut] = useState<string | null>(null)
   const [minSizeDraft, setMinSizeDraft] = useState(String(settings.minSize))
   const [minSizeError, setMinSizeError] = useState<string | null>(null)
   const [folderDraft, setFolderDraft] = useState(settings.folder)
-  const [savedNotice, setSavedNotice] = useState(false)
+  const [notice, setNotice] = useState<{ ok: boolean } | null>(null)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
-    void chrome.commands.getAll().then((c) => setShortcut(c.find((x) => x.name === 'download-image')?.shortcut ?? ''))
+    void chrome.commands.getAll().then((c) => {
+      const cmd = c.find((x) => x.name === 'download-image')
+      if (cmd) setShortcut(cmd.shortcut ?? '')
+    })
     return () => clearTimeout(savedTimer.current)
   }, [])
 
@@ -27,23 +37,30 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
     setFolderDraft(settings.folder)
   }, [settings.folder])
 
-  const flashSaved = () => {
-    setSavedNotice(true)
-    clearTimeout(savedTimer.current)
-    savedTimer.current = setTimeout(() => setSavedNotice(false), 1800)
+  /** Report every write: storage.sync rejects on quota and rate limits. */
+  const persist = (write: Promise<void>) => {
+    const show = (ok: boolean) => {
+      setNotice({ ok })
+      clearTimeout(savedTimer.current)
+      savedTimer.current = setTimeout(() => setNotice(null), ok ? 1800 : 5000)
+    }
+    write.then(() => show(true), (e: unknown) => {
+      console.warn('Saving settings failed', e)
+      show(false)
+    })
   }
 
-  const commitMinSize = (raw: string) => {
+  /** Validates as you type; saves only on blur/Enter, since storage.sync allows 120 writes a minute. */
+  const checkMinSize = (raw: string): number | null => {
     const trimmed = raw.trim()
     const n = Number(trimmed)
-    if (trimmed !== '' && Number.isInteger(n) && n >= MIN_OVERLAY_SIZE && n <= MAX_OVERLAY_SIZE) {
-      setMinSizeError(null)
-      if (n !== settings.minSize) {
-        void save({ minSize: n }).then(flashSaved)
-      }
-      return
-    }
-    setMinSizeError(`Enter a whole number between ${MIN_OVERLAY_SIZE} and ${MAX_OVERLAY_SIZE}.`)
+    const ok = trimmed !== '' && Number.isInteger(n) && n >= MIN_OVERLAY_SIZE && n <= MAX_OVERLAY_SIZE
+    setMinSizeError(ok ? null : `Enter a whole number between ${MIN_OVERLAY_SIZE} and ${MAX_OVERLAY_SIZE}.`)
+    return ok ? n : null
+  }
+  const commitMinSize = (raw: string) => {
+    const n = checkMinSize(raw)
+    if (n !== null && n !== settings.minSize) persist(save({ minSize: n }))
   }
 
   const sanitizedFolder = sanitizeFolder(folderDraft)
@@ -53,21 +70,12 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
     const next = sanitizeFolder(raw)
     setFolderDraft(next)
     if (next !== settings.folder) {
-      void save({ folder: next }).then(flashSaved)
+      persist(save({ folder: next }))
     }
   }
 
-  const sites = Object.keys(settings.sites).filter((o) => settings.sites[o] === false)
-  const enableSite = (o: string) => {
-    const { [o]: _, ...rest } = settings.sites
-    void save({ sites: rest }).then(flashSaved)
-  }
+  const offSites = Object.keys(sites)
 
-  const openShortcuts = () => {
-    if (typeof chrome.tabs?.create === 'function') {
-      void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })
-    }
-  }
 
   return (
     <form
@@ -83,13 +91,13 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
           <input
             type="checkbox"
             checked={settings.overlay}
-            onChange={(e) => void save({ overlay: e.target.checked }).then(flashSaved)}
+            onChange={(e) => persist(save({ overlay: e.target.checked }))}
           />
           In-page image download button on hover
         </label>
       </div>
 
-      <div className={`field${!settings.overlay ? ' disabled' : ''}`}>
+      <div className="field">
         <label>
           Minimum image size (px)
           <input
@@ -101,9 +109,8 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
             aria-invalid={minSizeError !== null}
             aria-describedby={minSizeError ? 'min-size-error' : undefined}
             onChange={(e) => {
-              const v = e.target.value
-              setMinSizeDraft(v)
-              commitMinSize(v)
+              setMinSizeDraft(e.target.value)
+              checkMinSize(e.target.value)
             }}
             onBlur={() => commitMinSize(minSizeDraft)}
           />
@@ -125,13 +132,13 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
         )}
       </div>
 
-      <div className={`field${!settings.overlay ? ' disabled' : ''}`}>
+      <div className="field">
         <label>
           Button position
           <select
             disabled={!settings.overlay}
             value={settings.position}
-            onChange={(e) => void save({ position: e.target.value as Position }).then(flashSaved)}
+            onChange={(e) => persist(save({ position: e.target.value as Position }))}
           >
             <option value="top-right">Top right</option>
             <option value="top-left">Top left</option>
@@ -152,7 +159,10 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
             onChange={(e) => setFolderDraft(e.target.value)}
             onBlur={() => commitFolder(folderDraft)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') commitFolder(folderDraft)
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                if (!e.nativeEvent.isComposing) commitFolder(folderDraft)
+              }
             }}
           />
         </label>
@@ -164,28 +174,32 @@ export function SettingsPanel({ settings, save }: { settings: Settings; save: (p
       </div>
 
       <div className="settings-status" role="status" aria-live="polite" aria-atomic="true">
-        {savedNotice && <p className="field-ok">Settings saved</p>}
+        {notice && (
+          <p className={notice.ok ? 'field-ok' : 'field-error'}>{notice.ok ? 'Settings saved' : 'Couldn’t save settings'}</p>
+        )}
       </div>
 
       <p className="muted settings-note">
-        Keyboard: focus an image or its link and press {shortcut || 'Alt+Shift+D'} to download it.{' '}
-        <button type="button" className="link-btn" onClick={openShortcuts}>
+        {shortcut === ''
+          ? 'Keyboard: no shortcut is set for downloading a focused image.'
+          : `Keyboard: focus an image or its link and press ${shortcut ?? 'Alt+Shift+D'} to download it.`}{' '}
+        <button type="button" className="link-btn" onClick={() => void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}>
           Configure shortcut
         </button>
       </p>
 
       <fieldset>
         <legend>Sites where the image button is off</legend>
-        {sites.length ? (
+        {offSites.length ? (
           <ul className="sites">
-            {sites.map((o) => (
+            {offSites.map((o) => (
               <li key={o}>
                 <span className="site-origin" title={o}>{o}</span>
                 <button
                   type="button"
                   className="ghost"
                   aria-label={`Turn image button back on for ${o}`}
-                  onClick={() => enableSite(o)}
+                  onClick={() => persist(setSite(o, true))}
                 >
                   Turn back on
                 </button>

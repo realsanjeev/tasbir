@@ -60,7 +60,7 @@ export const Row = memo(function Row(props: {
   const { r } = props
   const checkId = useId()
   return (
-    <li className={`row${props.checked ? ' selected' : ''}`}>
+    <li className="row">
       <input
         id={checkId}
         className="row-check"

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { isMsg } from '../src/shared/types'
+import { MAX_RESOURCES, MAX_URL_LENGTH, isMsg } from '../src/shared/types'
 import {
-  ensureExt, filenameFromUrl, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl, parseSrcset, sanitizeFilename,
+  ensureExt, filenameFromUrl, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl, parseSrcset, policyError, sanitizeFilename,
 } from '../src/shared/url'
 import { compareImageQuality, parseImageVariant } from '../src/shared/variants'
 
@@ -62,11 +62,14 @@ describe('filenames', () => {
     expect(sanitizeFilename('a<b>:c"d|e?f*.png')).toBe('a_b__c_d_e_f_.png')
     expect(sanitizeFilename('...hidden. ')).toBe('hidden')
     expect(sanitizeFilename('x'.repeat(300))).toHaveLength(150)
+    expect(sanitizeFilename(`${'a'.repeat(149)}.png`)).toBe('a'.repeat(149))
   })
   it('adds an extension from MIME only when missing', () => {
     expect(ensureExt('photo', 'image/jpeg')).toBe('photo.jpg')
     expect(ensureExt('photo', 'image/svg+xml; charset=utf-8')).toBe('photo.svg')
     expect(ensureExt('photo.png', 'image/jpeg')).toBe('photo.png')
+    expect(ensureExt('Report 2026.01', 'application/pdf')).toBe('Report 2026.01.pdf')
+    expect(ensureExt('photo.2026', 'image/jpeg')).toBe('photo.2026.jpg')
     expect(ensureExt('report', 'application/pdf')).toBe('report.pdf')
     expect(ensureExt('clip', 'video/mp4')).toBe('clip.mp4')
     expect(ensureExt('clip', 'video/webm')).toBe('clip.webm')
@@ -110,7 +113,19 @@ describe('policy and errors', () => {
 describe('isMsg', () => {
   it('accepts valid messages and rejects malformed ones', () => {
     expect(isMsg({ type: 'scan', minSize: 10 })).toBe(true)
-    expect(isMsg({ type: 'download', origin: 'popup', items: [{ url: 'https://a/x.jpg', kind: 'image', filename: 'x', pageUrl: 'https://a' }] })).toBe(true)
+    expect(isMsg({ type: 'clearHistory' })).toBe(true)
+    const item = { url: 'https://a/x.jpg', kind: 'image' as const, filename: 'x', pageUrl: 'https://a' }
+    expect(isMsg({ type: 'download', origin: 'popup', items: [item] })).toBe(true)
+    expect(isMsg({ type: 'download', origin: 'popup', items: Array.from({ length: MAX_RESOURCES }, () => item) })).toBe(true)
+    expect(isMsg({ type: 'download', origin: 'popup', items: Array.from({ length: MAX_RESOURCES + 1 }, () => item) })).toBe(false)
+    const midData = `data:image/png;base64,${'A'.repeat(120_000)}`
+    expect(normalizeUrl(midData, base)).toBe(midData)
+    expect(policyError(midData)).toBeNull()
+    expect(isMsg({ type: 'download', origin: 'popup', items: [{ ...item, url: midData }] })).toBe(true)
+    const hugeData = `data:image/png;base64,${'A'.repeat(MAX_URL_LENGTH)}`
+    expect(normalizeUrl(hugeData, base)).toBeNull()
+    expect(policyError(hugeData)).toBe('unsupported-url')
+    expect(isMsg({ type: 'download', origin: 'popup', items: [{ ...item, url: hugeData }] })).toBe(false)
     expect(isMsg({ type: 'download', origin: 'popup', items: [{ url: 1, kind: 'image' }] })).toBe(false)
     expect(isMsg({ type: 'download', origin: 'evil', items: [] })).toBe(false)
     expect(isMsg({ type: 'nope' })).toBe(false)
@@ -197,6 +212,9 @@ describe('image variant canonicalization and quality ranking', () => {
     )
     expect(imageAssetKey('https://example.com/shirt_small.jpg')).not.toBe(imageAssetKey('https://example.com/shirt_large.jpg'))
     expect(imageAssetKey('https://example.com/ui_sm.png')).not.toBe(imageAssetKey('https://example.com/ui_lg.png'))
+    expect(imageAssetKey('https://site.com/cdn-cgi/image/w=400/https://other.com/img.php?id=1')).not.toBe(
+      imageAssetKey('https://site.com/cdn-cgi/image/w=400/https://other.com/img.php?id=2'),
+    )
   })
 
   it('ranks higher-quality variants above lower-quality ones', () => {

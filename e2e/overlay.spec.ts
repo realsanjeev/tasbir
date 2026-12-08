@@ -18,7 +18,7 @@ test.describe('in-page image button', () => {
     await page.goto(`${SITE}/gallery.html`)
     const p = await hoverOverlay(page, '#plain')
     await sw.evaluate(async (origin) => {
-      await chrome.storage.sync.set({ settings: { sites: { [origin]: false } } })
+      await chrome.storage.local.set({ sites: { [origin]: false } })
     }, SITE)
     await expect.poll(() => overlayAt(page, p)).toBe(false)
   })

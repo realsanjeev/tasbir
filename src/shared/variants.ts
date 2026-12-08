@@ -120,7 +120,7 @@ export function parseImageVariant(rawUrl: string): ImageVariantInfo {
       }
       const target = cf[2]!
       try {
-        u = /^https?:\/\//i.test(target) ? new URL(target) : new URL(`/${target}${u.search}`, u.origin)
+        u = /^https?:\/\//i.test(target) ? new URL(`${target}${u.search}`) : new URL(`/${target}${u.search}`, u.origin)
       } catch {
         /* keep original u */
       }
@@ -226,24 +226,19 @@ export function parseImageVariant(rawUrl: string): ImageVariantInfo {
   }
 
   for (let pass = 0; pass < 3; pass++) {
-    if (stem.includes('._')) {
-      const amz = /^(.+)\._([A-Z0-9_,]+)_$/i.exec(stem)
-      if (amz) {
-        isOriginal = false
-        for (const m of amz[2]!.matchAll(/(?:SL|SX|SY|UX|UY|SR|SS|CR|US)(\d{2,5})/gi)) noteW(Number(m[1]))
-        stem = amz[1]!
-        continue
-      }
+    const amz = /^(.+)\._([A-Z0-9_,]+)_$/i.exec(stem)
+    if (amz) {
+      isOriginal = false
+      for (const m of amz[2]!.matchAll(/(?:SL|SX|SY|UX|UY|SR|SS|CR|US)(\d{2,5})/gi)) noteW(Number(m[1]))
+      stem = amz[1]!
+      continue
     }
-    if (stem.includes('@')) {
-      const dens = /^(.+)@([1-4](?:\.\d+)?)x$/i.exec(stem)
-      if (dens) {
-        noteDpr(Number(dens[2]))
-        stem = dens[1]!
-        continue
-      }
+    const dens = /^(.+)@([1-4](?:\.\d+)?)x$/i.exec(stem)
+    if (dens) {
+      noteDpr(Number(dens[2]))
+      stem = dens[1]!
+      continue
     }
-    if (!stem.includes('-') && !stem.includes('_')) break
     const wxh = /^(.+)[-_](\d{2,5})x(\d{2,5})$/i.exec(stem)
     if (wxh) {
       isOriginal = false

@@ -1,4 +1,4 @@
-import { CONCURRENCY, HISTORY_CAP, getSettings, isMsg, type DownloadError, type DownloadRequest, type Job, type JobState, type Msg } from '../shared/types'
+import { CONCURRENCY, HISTORY_CAP, getSettings, isMsg, type DownloadRequest, type Job, type Msg } from '../shared/types'
 import { ensureExt, mapInterrupt, mimeMatches, policyError, sanitizeFilename, sanitizeFolder } from '../shared/url'
 
 // MV3 workers are suspended at will: the queue lives in storage.session, history in storage.local.
@@ -21,18 +21,27 @@ const withJobs = <T>(fn: (jobs: Job[]) => T) =>
 /** Jobs between downloads.download() and its id being persisted; onDeterminingFilename can fire in that gap. */
 const starting: Job[] = []
 
-const MAX_HISTORY_DATA_URL = 4096
+/** Bounds each history entry so HISTORY_CAP entries always fit in storage.local. */
+const MAX_HISTORY_URL = 4096
 
 function compactForHistory(job: Job): Job {
-  if (!job.url.startsWith('data:') || job.url.length <= MAX_HISTORY_DATA_URL) return job
-  const comma = job.url.indexOf(',')
-  return { ...job, url: comma > 0 ? `${job.url.slice(0, comma + 1)}omitted` : '' }
+  let { url, pageUrl } = job
+  if (url.length > MAX_HISTORY_URL) {
+    // Too long to keep: drop it (the popup hides Retry); a data: URL keeps its MIME prefix for the type badge.
+    const comma = url.startsWith('data:') ? url.indexOf(',') : -1
+    url = comma > 0 ? `${url.slice(0, comma + 1)}omitted` : ''
+  }
+  if (pageUrl.length > MAX_HISTORY_URL) pageUrl = ''
+  return { ...job, url, pageUrl }
 }
 
 export async function enqueue(items: DownloadRequest[], origin: Job['origin'], tabId?: number): Promise<void> {
   const rejected: Job[] = []
   await withJobs((jobs) => {
     for (const it of items) {
+      // Same URL already in flight for the same requester (popup, or the same tab): skip the duplicate.
+      // Another tab still gets its own job, so its in-page button receives updates.
+      if (jobs.some((j) => j.url === it.url && j.tabId === tabId)) continue
       const job: Job = { ...it, id: crypto.randomUUID(), origin, state: 'queued', time: Date.now(), ...(tabId !== undefined ? { tabId } : {}) }
       const err = policyError(it.url)
       if (err) rejected.push({ ...job, state: 'failed', error: err })
@@ -65,24 +74,16 @@ async function reconcile(): Promise<void> {
         finished.push({ ...j, state: 'failed', error: 'cancelled' })
       } else if (item.state === 'in_progress') {
         kept.push(j)
-      } else if (item.state === 'complete') {
-        if (mimeMatches(j.kind, item.mime, item.filename || j.filename)) {
-          finished.push({ ...j, state: 'done', ...(item.fileSize ? { bytes: item.fileSize } : {}) })
-        } else {
-          finished.push({ ...j, state: 'failed', error: 'wrong-type' })
-          wrongTypeIds.push(j.downloadId)
-        }
       } else {
-        finished.push({ ...j, state: 'failed', error: mapInterrupt(item.error, item.url || j.url) })
+        const done = judgeDownload(j, item.state === 'complete' ? 'complete' : 'interrupted', item)
+        finished.push(done)
+        if (done.error === 'wrong-type') wrongTypeIds.push(j.downloadId)
       }
     }
     await chrome.storage.session.set({ jobs: kept })
   })
   if (finished.length) await finishMany(finished)
-  for (const id of wrongTypeIds) {
-    await chrome.downloads.removeFile(id).catch(() => {})
-    await chrome.downloads.erase({ id }).catch(() => {})
-  }
+  for (const id of wrongTypeIds) await discardWrongType(id)
   await pump()
 }
 
@@ -106,31 +107,34 @@ async function start(job: Job): Promise<void> {
       if (j) j.downloadId = downloadId
     })
   } catch {
-    await complete((j) => j.id === job.id, () => ({ state: 'failed', error: 'unsupported-url' }))
+    await complete((j) => j.id === job.id, (j) => ({ ...j, state: 'failed', error: 'unsupported-url' }))
   } finally {
     const idx = starting.indexOf(job)
     if (idx >= 0) starting.splice(idx, 1)
   }
 }
 
-type Outcome = { state: JobState; error?: DownloadError | undefined; bytes?: number | undefined; downloadId?: number | undefined }
+/** The finished job: done, wrong-type, or the interrupt mapped onto our error taxonomy. */
+function judgeDownload(j: Job, state: 'complete' | 'interrupted', item: chrome.downloads.DownloadItem | undefined, fallbackError?: string): Job {
+  if (state === 'interrupted') return { ...j, state: 'failed', error: mapInterrupt(item?.error ?? fallbackError, item?.url || j.url) }
+  if (!mimeMatches(j.kind, item?.mime, item?.filename || j.filename)) return { ...j, state: 'failed', error: 'wrong-type' }
+  return { ...j, state: 'done', ...(item?.fileSize && item.fileSize > 0 ? { bytes: item.fileSize } : {}) }
+}
 
-async function complete(match: (j: Job) => boolean, decide: (j: Job) => Outcome): Promise<Job | null> {
+async function discardWrongType(id: number): Promise<void> {
+  await chrome.downloads.removeFile(id).catch((e) => console.warn('removeFile failed', id, e))
+  await chrome.downloads.erase({ id }).catch((e) => console.warn('erase failed', id, e))
+}
+
+async function complete(match: (j: Job) => boolean, decide: (j: Job) => Job): Promise<Job | null> {
   const job = await withJobs((jobs) => {
     const i = jobs.findIndex(match)
     if (i < 0) return null
     const [j] = jobs.splice(i, 1)
-    const o = decide(j!)
-    return {
-      ...j!,
-      state: o.state,
-      ...(o.downloadId !== undefined ? { downloadId: o.downloadId } : {}),
-      ...(o.error ? { error: o.error } : {}),
-      ...(o.bytes ? { bytes: o.bytes } : {}),
-    }
+    return decide(j!)
   })
   if (job) {
-    await finish(job)
+    await finishMany([job])
     await pump()
   }
   return job
@@ -140,19 +144,9 @@ async function finishMany(done: Job[]): Promise<void> {
   const entries = done.map(compactForHistory).toReversed()
   await serial(async () => {
     const { history = [] } = (await chrome.storage.local.get('history')) as { history?: Job[] }
-    const next = [...entries, ...history].slice(0, HISTORY_CAP)
-    try {
-      await chrome.storage.local.set({ history: next })
-    } catch {
-      const reduced = next.length > 1 ? next.slice(0, Math.max(1, Math.floor(next.length / 2))) : next
-      await chrome.storage.local.set({ history: reduced }).catch(() => {})
-    }
+    await chrome.storage.local.set({ history: [...entries, ...history].slice(0, HISTORY_CAP) })
   })
   for (const j of done) notify(j)
-}
-
-async function finish(job: Job): Promise<void> {
-  await finishMany([job])
 }
 
 function notify(job: Job): void {
@@ -170,18 +164,8 @@ export async function onChanged(delta: chrome.downloads.DownloadDelta): Promise<
   // MIME is judged on completion, not at filename time: cancelling early raced Chrome's own HTTP-error
   // interrupt (error pages are text/*) and hid the real 403/404.
   // shortcut: a wrong-type body downloads fully before deletion; fine for login/error pages, revisit if big ones show up.
-  const job = await complete(ours, (j): Outcome => {
-    const downloadId = j.downloadId ?? delta.id
-    return state === 'complete'
-      ? mimeMatches(j.kind, item?.mime, item?.filename || j.filename)
-        ? { state: 'done', bytes: item?.fileSize, downloadId }
-        : { state: 'failed', error: 'wrong-type', downloadId }
-      : { state: 'failed', error: mapInterrupt(item?.error ?? delta.error?.current, item?.url ?? j.url), downloadId }
-  })
-  if (job?.error === 'wrong-type') {
-    await chrome.downloads.removeFile(delta.id).catch(() => {})
-    await chrome.downloads.erase({ id: delta.id }).catch(() => {})
-  }
+  const job = await complete(ours, (j) => judgeDownload({ ...j, downloadId: j.downloadId ?? delta.id }, state, item, delta.error?.current))
+  if (job?.error === 'wrong-type') await discardWrongType(delta.id)
 }
 
 /** Chrome's own name, or a bare page number: use ours. */
@@ -199,11 +183,15 @@ export function onDeterminingFilename(item: chrome.downloads.DownloadItem, sugge
   // Capture any in-flight start synchronously before awaiting storage so start()'s finally cannot race past us.
   const pending = starting.find((j) => j.url === item.url)
   void (async () => {
-    const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: Job[] }
-    const job = jobs.find((j) => j.downloadId === item.id) ?? pending ?? starting.find((j) => j.url === item.url)
-    if (!job) return suggest() // not ours: Chrome's default
-    const { folder } = await getSettings()
-    suggest({ filename: chooseFilename(item.filename, job, item.mime, folder), conflictAction: 'uniquify' })
+    try {
+      const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: Job[] }
+      const job = jobs.find((j) => j.downloadId === item.id) ?? pending ?? starting.find((j) => j.url === item.url)
+      if (!job) return suggest() // not ours: Chrome's default
+      const { folder } = await getSettings()
+      suggest({ filename: chooseFilename(item.filename, job, item.mime, folder), conflictAction: 'uniquify' })
+    } catch {
+      suggest()
+    }
   })()
   return true
 }
@@ -221,6 +209,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {
     )
     return true
   }
+  if (msg.type === 'clearHistory') {
+    serial(() => chrome.storage.local.set({ history: [] })).then(() => respond(true), () => respond(false))
+    return true
+  }
   if (msg.type !== 'download') return
   enqueue(msg.items, msg.origin, sender.tab?.id).then(() => respond(true), () => respond(false))
   return true
@@ -234,5 +226,5 @@ chrome.commands.onCommand.addListener((command, tab) => {
   chrome.scripting
     .executeScript({ target: { tabId }, files: ['content.js'] })
     .then(() => chrome.tabs.sendMessage(tabId, { type: 'downloadFocused' } satisfies Msg))
-    .catch(() => {})
+    .catch((e) => console.warn('download-image command failed', e)) // e.g. chrome:// pages can't be scripted
 })

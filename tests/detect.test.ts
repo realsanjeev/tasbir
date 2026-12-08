@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bestImageUrl, bestPageImageUrl, scan, tooSmall, unwrapViewer } from '../src/content/detect'
+import { flush, installChrome } from './chrome'
 
 function load(name: string) {
   const html = readFileSync(`tests/fixtures/${name}`, 'utf8')
@@ -132,6 +133,48 @@ describe('image detectors', () => {
     `
     const img = document.querySelector('img')!
     expect(bestImageUrl(img)).toBe(`${B}/img/hero-2400w.webp`)
+  })
+
+  it('prefers an unresized src over smaller srcset variants of the same image', () => {
+    document.documentElement.innerHTML = `
+      <head><title>WordPress</title></head>
+      <body>
+        <img src="/wp/photo.jpg" srcset="/wp/photo-300x200.jpg 300w, /wp/photo-1024x683.jpg 1024w" width="400" height="300">
+      </body>
+    `
+    const img = document.querySelector('img')!
+    Object.defineProperty(img, 'currentSrc', { value: `${B}/wp/photo-1024x683.jpg`, configurable: true })
+    expect(bestImageUrl(img)).toBe(`${B}/wp/photo.jpg`)
+  })
+
+  it('downloads a focused Shadow DOM image via downloadFocused when the overlay is disabled', async () => {
+    vi.resetModules()
+    delete (window as { __resourceSaver?: boolean }).__resourceSaver
+    const c = installChrome()
+    await c.storage.sync.set({ settings: { overlay: false } })
+    document.documentElement.innerHTML = '<head><title>ShadowFocus</title></head><body><div id="host"></div></body>'
+    const host = document.getElementById('host')!
+    const sr = host.attachShadow({ mode: 'open' })
+    sr.innerHTML = '<a id="lnk" href="/post"><img id="pic" src="/shadow/focused.jpg"></a>'
+    const lnk = sr.getElementById('lnk')!
+    const pic = sr.getElementById('pic')!
+    pic.getBoundingClientRect = () => ({ width: 300, height: 200, left: 0, top: 0, right: 300, bottom: 200, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    Object.defineProperty(document, 'activeElement', { value: host, configurable: true })
+    Object.defineProperty(sr, 'activeElement', { value: lnk, configurable: true })
+
+    await import('../src/content/index')
+    await flush()
+    const [onMessage] = c.runtime.onMessage.listeners
+    const respond = vi.fn()
+    onMessage!({ type: 'downloadFocused' }, { id: 'ext' }, respond)
+    await flush()
+
+    expect(respond).toHaveBeenCalledWith(true)
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'download',
+      origin: 'overlay',
+      items: [{ url: `${B}/shadow/focused.jpg`, kind: 'image', filename: 'focused.jpg', pageUrl: `${B}/` }],
+    })
   })
 
   it('detects looping/silent video GIFs, prefers MP4 over WebM, skips regular videos and streams', () => {

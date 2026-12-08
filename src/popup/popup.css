@@ -138,11 +138,37 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
 
 .notice.error { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); border-radius: 8px; padding: 8px 10px; margin: 4px 0 6px; flex: none; }
 
-.site-toggle-wrap { margin: 2px 0 8px; flex: none; }
-.site-toggle { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; }
+.site-footer {
+  margin-block: 6px 0;
+  padding-block: 8px 0;
+  border-top: 1px solid var(--line);
+  flex: none;
+}
+.site-toggle { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; font-size: 12px; color: var(--muted); }
 .site-toggle input { margin-top: 2px; flex: none; }
-.site-toggle.disabled { opacity: .7; cursor: not-allowed; }
-.site-toggle-hint { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 2px 0 0 20px; color: var(--muted); font-size: 11px; }
+.site-toggle:has(:disabled) { opacity: .7; cursor: not-allowed; }
+.site-toggle-hint { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-block: 2px 0; margin-inline: 20px 0; color: var(--muted); font-size: 11px; }
+
+.chip-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 0 0 6px; flex: none; }
+.chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.3;
+  background: transparent;
+  border-color: var(--control-border);
+  color: var(--fg);
+}
+.chip:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--soft); }
+.chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 500;
+}
+.chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.chip-sep { width: 1px; height: 14px; background: var(--line); margin-inline: 2px; }
+.filter-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .filter-bar { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; flex: none; }
 .filter-input {
@@ -176,12 +202,12 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
   gap: 8px;
   padding: 6px 6px;
   border-bottom: 1px solid var(--line);
-  border-left: 2px solid transparent;
+  border-inline-start: 2px solid transparent;
   border-radius: 4px;
   transition: background-color .1s, border-color .1s;
 }
 .row:hover { background: var(--row-hover); }
-.row.selected { background: var(--row-selected); border-left-color: var(--accent-text); }
+.row:has(> .row-check:checked) { background: var(--row-selected); border-inline-start-color: var(--accent-text); }
 .row-check { flex: none; cursor: pointer; }
 .row-content { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .row-label { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
@@ -210,7 +236,7 @@ img.thumb {
 .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .status { font-size: 12px; display: flex; gap: 6px; align-items: center; margin-top: 2px; }
-.row-content > .status { padding-left: 56px; }
+.row-content > .status { padding-inline-start: 56px; }
 .status progress { width: 90px; height: 6px; }
 .status.done { color: var(--ok); }
 .status.failed { color: var(--bad); }
@@ -229,9 +255,9 @@ img.thumb {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.settings { display: grid; gap: 10px; padding-right: 2px; }
+.settings { display: grid; gap: 10px; padding-inline-end: 2px; }
 .field { display: grid; gap: 3px; }
-.field.disabled { opacity: .65; }
+.field:has(:disabled) { opacity: .65; }
 .field > label { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .field.check > label { justify-content: flex-start; cursor: pointer; }
 .settings input[type="number"], .settings input[type="text"], .settings select {
@@ -255,5 +281,6 @@ legend { padding: 0 4px; font-weight: 500; }
 .site-origin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; animation: none !important; }
+  button, .row { transition: none; }
+  .spinner, button.icon.busy svg { animation: none; }
 }

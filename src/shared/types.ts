@@ -71,31 +71,38 @@ export interface Settings {
   /** Minimum rendered size (px, both sides) for the in-page button. */
   minSize: number
   position: Position
-  /** Origins where the in-page button is turned off (`sites[origin] === false`). */
-  sites: Record<string, boolean>
   /** Optional subfolder inside the Downloads folder; empty = Downloads root. */
   folder: string
 }
 
-export const DEFAULT_SETTINGS: Settings = { overlay: true, minSize: 100, position: 'top-right', sites: {}, folder: '' }
+export const DEFAULT_SETTINGS: Settings = { overlay: true, minSize: 100, position: 'top-right', folder: '' }
+
+/**
+ * Origins where the in-page button is turned off (`sites[origin] === false`). Kept in storage.local under
+ * its own key: inside the synced settings item it would hit sync's 8 KB per-item cap after ~150 sites.
+ */
+export type Sites = Record<string, boolean>
 
 export const HISTORY_CAP = 200
 export const CONCURRENCY = 3
+export const MAX_RESOURCES = 2000
+export const MAX_URL_LENGTH = 2_000_000
 
 export type Msg =
   | { type: 'scan'; minSize: number }
   | { type: 'downloadFocused' }
   | { type: 'getShortcut' }
+  | { type: 'clearHistory' }
   | { type: 'download'; items: DownloadRequest[]; origin: 'popup' | 'overlay' }
   | { type: 'jobUpdate'; url: string; state: JobState; error?: DownloadError }
 
-const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'download', 'jobUpdate'])
+const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'clearHistory', 'download', 'jobUpdate'])
 
 const isRequest = (r: unknown): r is DownloadRequest => {
   const x = r as DownloadRequest
   return (
     typeof x === 'object' && x !== null &&
-    typeof x.url === 'string' && x.url.length < 100_000 &&
+    typeof x.url === 'string' && x.url.length <= MAX_URL_LENGTH &&
     (x.kind === 'image' || x.kind === 'document') &&
     typeof x.filename === 'string' && typeof x.pageUrl === 'string'
   )
@@ -105,7 +112,7 @@ const isRequest = (r: unknown): r is DownloadRequest => {
 export function isMsg(m: unknown): m is Msg {
   const x = m as Msg
   if (typeof x !== 'object' || x === null || !TYPES.has(x.type)) return false
-  if (x.type === 'download') return Array.isArray(x.items) && x.items.length <= 1000 && x.items.every(isRequest) && (x.origin === 'popup' || x.origin === 'overlay')
+  if (x.type === 'download') return Array.isArray(x.items) && x.items.length <= MAX_RESOURCES && x.items.every(isRequest) && (x.origin === 'popup' || x.origin === 'overlay')
   if (x.type === 'scan') return typeof x.minSize === 'number'
   return true
 }

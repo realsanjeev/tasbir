@@ -126,6 +126,11 @@ describe('popup', () => {
       await flush()
     })
     expect(minInput.getAttribute('aria-invalid')).toBe('false')
+    expect(c.storage.sync.set).not.toHaveBeenCalled() // typing alone must not burn sync write quota
+    await act(async () => {
+      minInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      await flush()
+    })
     expect(c.storage.sync._data().settings).toMatchObject({ minSize: 250 })
 
     const folderInput = el.querySelector<HTMLInputElement>('input[type="text"]')!
@@ -133,6 +138,12 @@ describe('popup', () => {
       setter.call(folderInput, 'MyPhotos')
       folderInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
+    // Enter during IME composition must not prematurely save the folder.
+    await act(async () => {
+      folderInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+      await flush()
+    })
+    expect(c.storage.sync._data().settings).not.toMatchObject({ folder: 'MyPhotos' })
     await act(async () => {
       folderInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
       await flush()
@@ -180,7 +191,7 @@ describe('popup', () => {
       confirmBtn.click()
       await flush()
     })
-    expect((c.storage.local._data().history as unknown[]).length).toBe(0)
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ type: 'clearHistory' })
   })
 
   it('avoids nested labelable progress elements and avoids per-row live regions', async () => {
@@ -268,7 +279,7 @@ describe('popup', () => {
       setter.call(minInput, '10')
       minInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await act(async () => minInput.dispatchEvent(new FocusEvent('blur', { bubbles: true })))
+    await act(async () => minInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
     expect(minInput.value).toBe('10')
     expect(minInput.getAttribute('aria-invalid')).toBe('true')
     const resetBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Reset')!
@@ -284,12 +295,15 @@ describe('popup', () => {
     expect(el.textContent).toContain('Saves to Downloads/My_Pics')
   })
 
-  it('links disabled per-site toggle to Settings and filters resources by query', async () => {
+  it('links disabled per-site toggle to Settings, filters images with size/format chips, and filters documents by query', async () => {
     await renderWith({
       page,
       resources: [
-        { url: 'https://example.com/cat.png', kind: 'image', filename: 'cat.png' },
-        { url: 'https://example.com/dog.jpg', kind: 'image', filename: 'dog.jpg' },
+        { url: 'https://example.com/icon.png', kind: 'image', filename: 'icon.png', width: 48, height: 48 },
+        { url: 'https://example.com/photo.jpg', kind: 'image', filename: 'photo.jpg', width: 800, height: 600 },
+        { url: 'https://example.com/banner.png', kind: 'image', filename: 'banner.png', width: 900, height: 400 },
+        { url: 'https://example.com/annual.pdf', kind: 'document', filename: 'annual.pdf' },
+        { url: 'https://example.com/budget.xlsx', kind: 'document', filename: 'budget.xlsx' },
       ],
     })
     await act(async () => {
@@ -300,15 +314,33 @@ describe('popup', () => {
     expect(siteCheckbox.disabled).toBe(true)
     expect(siteCheckbox.checked).toBe(false)
 
+    // Images tab uses 1-click size & format chips instead of a text box.
+    expect(el.querySelector('input[type="search"]')).toBeNull()
+    const hideSmallBtn = [...el.querySelectorAll<HTMLButtonElement>('.chip')].find((b) => b.textContent?.includes('Hide small'))!
+    await act(async () => hideSmallBtn.click())
+    expect(hideSmallBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(el.textContent).not.toContain('icon.png')
+    expect(el.textContent).toContain('photo.jpg')
+    expect(el.textContent).toContain('(2 of 3)')
+
+    const jpgChip = [...el.querySelectorAll<HTMLButtonElement>('.chip')].find((b) => b.textContent === 'JPG')!
+    await act(async () => jpgChip.click())
+    expect(el.textContent).toContain('photo.jpg')
+    expect(el.textContent).not.toContain('banner.png')
+    expect(el.textContent).toContain('Download all (1)')
+
+    // Documents tab keeps filename/type text search.
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-document')!.click())
     const filterInput = el.querySelector<HTMLInputElement>('input[type="search"]')!
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
-      setter.call(filterInput, 'cat')
+      setter.call(filterInput, 'annual')
       filterInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(el.textContent).toContain('cat.png')
-    expect(el.textContent).not.toContain('dog.jpg')
+    expect(el.textContent).toContain('annual.pdf')
+    expect(el.textContent).not.toContain('budget.xlsx')
 
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-image')!.click())
     const openSettings = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Open Settings')!
     await act(async () => openSettings.click())
     expect(el.querySelector('#tab-settings')?.getAttribute('aria-selected')).toBe('true')
@@ -410,11 +442,74 @@ describe('popup', () => {
     expect(c.downloads.show).not.toHaveBeenCalled()
     expect(el.querySelector('[aria-label="Retry downloading inline.png"]')).toBeNull()
   })
+
+  it('re-enables Retry when queuing fails, merges rapid site re-enables, and shows unassigned shortcuts accurately', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => {
+      await c.storage.local.set({
+        history: [{
+          id: 'h1',
+          url: 'https://example.com/fail.jpg',
+          kind: 'image',
+          filename: 'fail.jpg',
+          pageUrl: page.url,
+          origin: 'popup',
+          state: 'failed',
+          error: 'network',
+          time: Date.now(),
+        }],
+      })
+      await c.storage.local.set({ sites: { 'https://a.example': false, 'https://b.example': false } })
+      c.commands.getAll.mockResolvedValue([{ name: 'download-image', shortcut: '' }] as never)
+      await flush()
+    })
+
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    c.runtime.sendMessage.mockResolvedValueOnce(false as never)
+    const retry = el.querySelector<HTMLButtonElement>('[aria-label="Retry downloading fail.jpg"]')!
+    await act(async () => {
+      retry.click()
+      await flush()
+    })
+    expect(retry.disabled).toBe(false)
+    expect(retry.textContent).toBe('Retry')
+
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('#tab-settings')!.click()
+      await flush()
+    })
+    expect(el.textContent).toContain('no shortcut is set')
+    expect(el.textContent).not.toContain('Alt+Shift+D')
+
+    const btnA = el.querySelector<HTMLButtonElement>('[aria-label="Turn image button back on for https://a.example"]')!
+    const btnB = el.querySelector<HTMLButtonElement>('[aria-label="Turn image button back on for https://b.example"]')!
+    await act(async () => {
+      btnA.click()
+      btnB.click()
+      await flush()
+    })
+    expect(c.storage.local._data().sites).toEqual({})
+  })
+
+  it('tells the user when a settings write fails', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    c.storage.sync.set.mockRejectedValueOnce(new Error('QUOTA_BYTES_PER_ITEM quota exceeded'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await act(async () => {
+      el.querySelector<HTMLSelectElement>('select')!.value = 'bottom-left'
+      el.querySelector<HTMLSelectElement>('select')!.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+    })
+    expect(el.textContent).toContain('Couldn’t save settings')
+  })
 })
 
 describe('formatting', () => {
   it('formats sizes and types', () => {
     expect(formatBytes(undefined)).toBe('')
+    expect(formatBytes(0)).toBe('')
+    expect(formatBytes(-1)).toBe('')
     expect(formatBytes(512)).toBe('512 B')
     expect(formatBytes(1536)).toBe('1.5 KB')
     expect(fileType({ url: 'data:image/svg+xml,<svg/>', kind: 'image', filename: 'x' })).toBe('SVG')

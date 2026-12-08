@@ -17,7 +17,7 @@ const img = (src: string, w = 400, h = 300) => {
 }
 
 beforeEach(() => {
-  document.body.innerHTML = ''
+  document.body.replaceChildren()
 })
 
 describe('size threshold', () => {
@@ -105,7 +105,7 @@ describe('overlay button', () => {
     Object.defineProperty(document.documentElement, 'clientWidth', { value: 1024, configurable: true })
     Object.defineProperty(document.documentElement, 'clientHeight', { value: 768, configurable: true })
     const spy = vi.spyOn(HTMLElement.prototype, 'attachShadow')
-    const ov = startOverlay({ ...DEFAULT_SETTINGS, sites: {} })
+    const ov = startOverlay(DEFAULT_SETTINGS)
     stop = ov.stop
     root = spy.mock.results[0]!.value as ShadowRoot
     spy.mockRestore()
@@ -290,7 +290,7 @@ describe('overlay button', () => {
       return true
     }) as never)
     const spy = vi.spyOn(HTMLElement.prototype, 'attachShadow')
-    const ov = startOverlay({ ...DEFAULT_SETTINGS, sites: {} })
+    const ov = startOverlay(DEFAULT_SETTINGS)
     stop = ov.stop
     const r2 = spy.mock.results[0]!.value as ShadowRoot
     spy.mockRestore()
@@ -318,6 +318,27 @@ describe('overlay button', () => {
     // Button is clamped inside the 200px overflow-hidden container (right edge = 300, not 400).
     expect(Number.parseInt(button.style.left, 10) + 32).toBeLessThanOrEqual(300)
   })
+
+  it('loads the shortcut lazily on focus, clears pointer coordinates on leave, and surfaces false sendMessage responses', async () => {
+    const button = root.querySelector('button')!
+    // Startup alone must not wake the service worker for getShortcut.
+    expect(c.runtime.sendMessage).not.toHaveBeenCalledWith({ type: 'getShortcut' })
+
+    const i = img('/stale.jpg')
+    await hover([i])
+    expect(button.hidden).toBe(false)
+    document.documentElement.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: null }))
+    expect(button.hidden).toBe(true)
+    window.dispatchEvent(new Event('scroll'))
+    await new Promise((r) => requestAnimationFrame(r))
+    expect(button.hidden).toBe(true)
+
+    c.runtime.sendMessage.mockResolvedValueOnce(false as never)
+    await hover([i])
+    button.click()
+    await flush(2)
+    expect(button.dataset.state).toBe('failed')
+  })
 })
 
 describe('overlay regressions', () => {
@@ -326,7 +347,7 @@ describe('overlay regressions', () => {
     Object.defineProperty(document.documentElement, 'clientWidth', { value: 1024, configurable: true })
     Object.defineProperty(document.documentElement, 'clientHeight', { value: 768, configurable: true })
     const spy = vi.spyOn(HTMLElement.prototype, 'attachShadow')
-    const ov = startOverlay({ ...DEFAULT_SETTINGS, sites: {} })
+    const ov = startOverlay(DEFAULT_SETTINGS)
     const button = (spy.mock.results[0]!.value as ShadowRoot).querySelector('button')!
     spy.mockRestore()
     const i = img('/big.jpg')
