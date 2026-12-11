@@ -8,6 +8,8 @@ export function useStored<T>(area: 'local' | 'session' | 'sync', key: string, fa
     let changed = false
     void chrome.storage[area].get(key).then((r) => {
       if (alive && !changed && r[key] !== undefined) setValue(r[key] as T)
+    }).catch(() => {
+      /* storage unavailable: keep the fallback; SettingsPanel surfaces write failures */
     })
     const listener = (c: Record<string, chrome.storage.StorageChange>, a: string) => {
       if (a === area && c[key]) {

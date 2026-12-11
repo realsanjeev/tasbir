@@ -2,10 +2,14 @@ import { sanitizeFilename } from './url'
 
 export interface ZipEntry {
   name: string
-  data: Uint8Array<ArrayBuffer>
+  /** The file body, whole or as the chunks it was read in (kept as-is to avoid a second copy). */
+  data: Uint8Array<ArrayBuffer> | Uint8Array<ArrayBuffer>[]
 }
 
 const enc = new TextEncoder()
+const UINT32_MAX = 0xffffffff
+/** Thrown by buildZip when the archive would exceed ZIP32 limits (the caller maps it to 'too-large'). */
+export const ZIP_TOO_LARGE = 'zip-too-large'
 let crcTable: Uint32Array | null = null
 
 function getCrcTable(): Uint32Array {
@@ -20,10 +24,12 @@ function getCrcTable(): Uint32Array {
   return t
 }
 
-export function crc32(data: Uint8Array): number {
+export function crc32(data: Uint8Array | Uint8Array[]): number {
   const table = getCrcTable()
   let c = 0xffffffff
-  for (let i = 0; i < data.length; i++) c = table[(c ^ data[i]!) & 0xff]! ^ (c >>> 8)
+  for (const chunk of [data].flat()) {
+    for (let i = 0; i < chunk.length; i++) c = table[(c ^ chunk[i]!) & 0xff]! ^ (c >>> 8)
+  }
   return (c ^ 0xffffffff) >>> 0
 }
 
@@ -63,8 +69,10 @@ export function buildZip(entries: ZipEntry[], now = new Date()): { parts: Uint8A
 
   for (const entry of entries) {
     const nameBytes = enc.encode(entry.name)
-    const crc = crc32(entry.data)
-    const len = entry.data.byteLength
+    const chunks = [entry.data].flat()
+    const crc = crc32(chunks)
+    const len = chunks.reduce((n, c) => n + c.byteLength, 0)
+    if (offset + 30 + nameBytes.length + len > UINT32_MAX) throw new Error(ZIP_TOO_LARGE)
 
     // Local File Header (30 bytes + filename)
     const lfh = new Uint8Array(30 + nameBytes.length)
@@ -82,7 +90,7 @@ export function buildZip(entries: ZipEntry[], now = new Date()): { parts: Uint8A
     lv.setUint16(28, 0, true)
     lfh.set(nameBytes, 30)
 
-    parts.push(lfh, entry.data)
+    parts.push(lfh, ...chunks)
 
     // Central Directory Header (46 bytes + filename)
     const cdh = new Uint8Array(46 + nameBytes.length)
@@ -112,6 +120,8 @@ export function buildZip(entries: ZipEntry[], now = new Date()): { parts: Uint8A
   }
 
   for (const cdh of central) parts.push(cdh)
+
+  if (cdSize > UINT32_MAX) throw new Error(ZIP_TOO_LARGE)
 
   // End of Central Directory Record (22 bytes)
   const eocd = new Uint8Array(22)

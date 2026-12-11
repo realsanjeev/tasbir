@@ -1,8 +1,20 @@
 import { MAX_URL_LENGTH, type DownloadError, type Kind } from './types'
 
-export const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico|tiff?|jxl|heic)$/i
+const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico', 'tif', 'tiff', 'jxl', 'heic']
+const DOC_EXTS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'txt', 'csv', 'epub']
+/** Every extension the "download linked resource" menu can handle. */
+export const LINK_EXTS = [...IMAGE_EXTS, ...DOC_EXTS]
+const extRe = (exts: string[], tail: string) => new RegExp(`\\.(?:${exts.join('|')})${tail}`, 'i')
+
+export const IMAGE_EXT = extRe(IMAGE_EXTS, '$')
 export const VIDEO_EXT = /\.(mp4|webm|m4v|mov|ogv)$/i
-export const DOC_EXT = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|epub)$/i
+export const DOC_EXT = extRe(DOC_EXTS, '$')
+/** Same extensions anywhere in the URL, including viewer/download query parameters. */
+export const IMAGE_IN_URL = extRe(IMAGE_EXTS, '(?:[?#&]|$)')
+export const DOC_IN_URL = extRe(DOC_EXTS, '(?:[?#&]|$)')
+
+/** Cut to `n` UTF-16 units without leaving half of a surrogate pair (emoji) at the end. */
+const cut = (s: string, n: number) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, '')
 
 /** Resolve against base, drop the fragment; keep the query (signed URLs need it). URL() already lowercases host and drops default ports. */
 export function normalizeUrl(raw: string | null | undefined, base: string): string | null {
@@ -48,17 +60,32 @@ export function parseSrcset(s: string): SrcsetEntry[] {
   return out
 }
 
+/** Windows device names that cannot be used as a file or folder name, even with an extension. */
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$)$/i
+/** Conservative budget for the whole relative path under Downloads (Windows MAX_PATH headroom). */
+const MAX_DOWNLOAD_PATH = 200
+const MAX_FOLDER_PATH = 160
+
+function protectReserved(name: string): string {
+  const dot = name.indexOf('.')
+  const base = dot > 0 ? name.slice(0, dot) : name
+  if (!WINDOWS_RESERVED.test(base)) return name
+  return dot > 0 ? `${base}_${name.slice(dot)}` : `${name}_`
+}
+
 export function sanitizeFilename(name: string): string {
-  return name
+  const clean = name
     // oxlint-disable-next-line no-control-regex -- control chars are exactly what must be stripped
     .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_')
     .replace(/^[.\s]+|[.\s]+$/g, '')
-    .slice(0, 150)
-    .replace(/[.\s]+$/g, '')
+  return protectReserved(cut(clean, 150).replace(/[.\s]+$/g, ''))
 }
 
+const cleanPath = (path: string) => path.split(/[/\\]/).map(sanitizeFilename).filter(Boolean).join('/')
+
+/** Cleaned twice: cutting to length can leave a last segment ending in a dot/space or a reserved name. */
 export function sanitizeFolder(folder: string): string {
-  return folder.split(/[/\\]/).map(sanitizeFilename).filter(Boolean).join('/')
+  return cleanPath(cut(cleanPath(folder), MAX_FOLDER_PATH))
 }
 
 /** Last path segment of the URL (decoded, sanitized), else the sanitized fallback. */
@@ -93,6 +120,8 @@ export function ensureExt(name: string, mime: string | undefined): string {
 
 /** HTML instead of a file (login wall, error page) is the common failure; images must also be image/* or video/* (for looping GIFs). */
 export function mimeMatches(kind: Kind, mime: string | undefined, nameOrUrl?: string): boolean {
+  // Decision: a missing Content-Type is accepted. Many image CDNs omit it, and rejecting those would
+  // break valid downloads; the filename extension and the wrong-type check on completion are the safety net.
   if (!mime) return true
   const m = mime.split(';')[0]!.trim().toLowerCase()
   if (m === 'text/html' || m.startsWith('application/xhtml')) return false
@@ -141,6 +170,7 @@ export function mapHttpStatus(status: number, url: string): DownloadError {
   const signed = isSignedUrl(url)
   if (status === 401 || status === 403) return signed ? 'expired' : 'forbidden'
   if (status === 404 || status === 410) return signed ? 'expired' : 'not-found'
+  if (status === 429) return 'rate-limited'
   if (status === 408 || status === 504) return 'timeout'
   if (status >= 500) return signed ? 'expired' : 'server'
   return 'unknown'
@@ -164,12 +194,23 @@ export function parseContentDisposition(header: string | null): string | null {
 /** Server's own name, or a bare page number: use our fallback name. */
 const GENERIC_NAME = /^(\d+|(download|image|file|index|unnamed|untitled)?)(\.\w+)?$/i
 
+/** Trim a filename to a byte/char budget while keeping its final extension. */
+function fitName(name: string, budget: number): string {
+  if (name.length <= budget) return name
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot) : ''
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  return `${cut(stem, Math.max(1, budget - ext.length))}${ext}`
+}
+
 /** Choose a clean filename (with extension from MIME and optional Downloads subfolder). */
 export function pickFilename(serverName: string, fallbackName: string, mime: string | undefined, folder = ''): string {
   const base = serverName.split(/[/\\]/).pop() ?? ''
   const name = ensureExt(sanitizeFilename(GENERIC_NAME.test(base) ? fallbackName : base) || 'download', mime)
   const dir = sanitizeFolder(folder)
-  return dir ? `${dir}/${name}` : name
+  const budget = Math.max(20, MAX_DOWNLOAD_PATH - dir.length - 1)
+  const fitted = fitName(name, budget)
+  return dir ? `${dir}/${fitted}` : fitted
 }
 
 /** Clean `.zip` archive filename derived from the page title or host. */
@@ -180,6 +221,6 @@ export function archiveFilename(pageTitle: string, pageUrl: string): string {
   } catch {
     /* ignore */
   }
-  const stem = sanitizeFilename(pageTitle).slice(0, 100).replace(/[.\s]+$/g, '') || sanitizeFilename(host) || 'downloads'
+  const stem = cut(sanitizeFilename(pageTitle), 100).replace(/[.\s]+$/g, '') || sanitizeFilename(host) || 'downloads'
   return stem.toLowerCase().endsWith('.zip') ? stem : `${stem}.zip`
 }

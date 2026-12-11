@@ -1,16 +1,57 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { DEFAULT_SETTINGS, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
+import { DEFAULT_SETTINGS, MAX_ZIP_FILES, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
 import { DOC_EXT, archiveFilename } from '../shared/url'
 import { fileType, formatBytes, hostOf } from './format'
 import { HistoryPanel } from './HistoryPanel'
 import { targetTabId, useStored } from './hooks'
 import { Row } from './ResourceRow'
+import { mergeScans } from './scan'
 import { SettingsPanel, type SettingsSave } from './SettingsPanel'
 
 /** Popup lists more than the overlay does, but still skips icons and tracking pixels. */
 const POPUP_MIN_SIZE = 32
 const SMALL_IMAGE_PX = 200
 const HEAD_LIMIT = 40
+/** Rows rendered per page; large galleries otherwise mount thousands of thumbnails at once. */
+const PAGE_SIZE = 100
+
+type SortKey = 'default' | 'name' | 'type' | 'size' | 'dimensions'
+const SORT_OPTIONS: [SortKey, string][] = [
+  ['default', 'Page order'],
+  ['name', 'Name'],
+  ['type', 'Type'],
+  ['size', 'Size'],
+  ['dimensions', 'Dimensions'],
+]
+
+/**
+ * Scan every frame, top frame first. Content scripts expose `__resourceSaverScan` in their isolated
+ * world, which is the same world `chrome.scripting.executeScript` uses, so one call per frame returns
+ * each frame's result. A restricted frame (or an old Chrome build) falls back to the top frame.
+ */
+async function scanTab(tabId: number): Promise<ScanResult> {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] })
+  } catch {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] })
+  }
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: (minSize: number) => {
+        const w = globalThis as typeof globalThis & { __resourceSaverScan?: (minSize: number) => unknown }
+        return w.__resourceSaverScan?.(minSize) ?? null
+      },
+      args: [POPUP_MIN_SIZE],
+    })
+    const merged = mergeScans(results)
+    if (merged) return merged
+  } catch {
+    /* fall through to the top-frame message */
+  }
+  // Top frame only: with all_frames content scripts, every frame would answer and the first reply would win.
+  return (await chrome.tabs.sendMessage(tabId, { type: 'scan', minSize: POPUP_MIN_SIZE } satisfies Msg, { frameId: 0 })) as ScanResult
+}
 
 function isSmall(r: Resource, dims: Record<string, [number, number]>): boolean {
   const w = r.width || dims[r.url]?.[0] || 0
@@ -38,6 +79,8 @@ export function App() {
   const [scanError, setScanError] = useState<string | null>(null)
   const [view, setView] = useState<View>('image')
   const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<SortKey>('default')
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [hideSmall, setHideSmall] = useState(false)
   const [typeFilter, setTypeFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -80,8 +123,7 @@ export function App() {
     }
     setTabId(id)
     try {
-      await chrome.scripting.executeScript({ target: { tabId: id }, files: ['content.js'] })
-      const result = (await chrome.tabs.sendMessage(id, { type: 'scan', minSize: POPUP_MIN_SIZE } satisfies Msg)) as ScanResult
+      const result = await scanTab(id)
       if (seq !== scanSeq.current) return
       setScan(result)
       setSelected(new Set())
@@ -168,6 +210,16 @@ export function App() {
     return chrome.storage.local.set({ sites: next })
   }
 
+  const resetSettings = useCallback(async () => {
+    settingsRef.current = DEFAULT_SETTINGS
+    await chrome.storage.sync.set({ settings: DEFAULT_SETTINGS })
+  }, [])
+
+  const clearSites = useCallback(async () => {
+    sitesRef.current = {}
+    await chrome.storage.local.set({ sites: {} })
+  }, [])
+
   const inFlightUrls = useMemo(() => {
     const set = new Set<string>()
     for (const j of jobs) {
@@ -207,27 +259,51 @@ export function App() {
   }, [jobs, history])
 
   const downloadZip = useCallback((items: Resource[]) => {
-    if (!items.length || !pageUrl || packingZipRef.current) return
+    if (!pageUrl || packingZipRef.current) return
+    // Skip anything already queued/downloading so a ZIP click cannot duplicate work.
+    const fresh = items.filter((r) => !inFlightUrls.has(r.url))
+    if (!fresh.length) return
+    if (fresh.length > MAX_ZIP_FILES) {
+      setAnnouncement(`Too many items for one ZIP (max ${MAX_ZIP_FILES}). Turn off ZIP bundling or select fewer.`)
+      return
+    }
+    // One remaining item is cheaper as a normal download (and avoids a pointless archive).
+    if (fresh.length === 1) {
+      download(fresh)
+      return
+    }
     packingZipRef.current = true
     setPackingZip(true)
     const archiveName = archiveFilename(pageTitle, pageUrl)
     const msg: Msg = {
       type: 'downloadZip',
       archiveName,
-      items: items.map((r) => ({ url: r.url, kind: r.kind, filename: r.filename, pageUrl })),
+      items: fresh.map((r) => ({ url: r.url, kind: r.kind, filename: r.filename, pageUrl })),
     }
     void chrome.runtime.sendMessage(msg).catch(() => false).then((ok) => {
       if (ok === true) {
-        setAnnouncement(`Packing ${items.length} items into ${archiveName}.`)
+        setAnnouncement(`Packing ${fresh.length} items into ${archiveName}.`)
       } else {
         packingZipRef.current = false
         setPackingZip(false)
         setAnnouncement(`Couldn’t pack ${archiveName}.`)
       }
     })
-  }, [pageTitle, pageUrl])
+  }, [download, inFlightUrls, pageTitle, pageUrl])
 
   const downloadOne = useCallback((r: Resource) => download([r]), [download])
+
+  const copyUrl = useCallback((r: Resource) => {
+    const report = (ok: boolean) => setAnnouncement(ok ? `Copied link to ${r.filename}.` : `Couldn’t copy the link to ${r.filename}.`)
+    void navigator.clipboard.writeText(r.url).then(() => report(true), () => report(false))
+  }, [])
+
+  const openUrl = useCallback((r: Resource) => {
+    void chrome.tabs.create({ url: r.url }).then(
+      () => setAnnouncement(`Opened ${r.filename} in a new tab.`),
+      () => setAnnouncement(`Couldn’t open ${r.filename}.`),
+    )
+  }, [])
 
   const resources = scan?.resources ?? []
   const counts = useMemo(() => {
@@ -251,18 +327,38 @@ export function App() {
   }, [kindResources, view])
   const hasSmallImages = view === 'image' && kindResources.some((r) => isSmall(r, dims))
   const trimmedQuery = query.trim().toLowerCase()
-  const isFiltered = view === 'image' ? hideSmall || typeFilter !== null : trimmedQuery !== ''
+  const isFiltered = trimmedQuery !== '' || (view === 'image' && (hideSmall || typeFilter !== null))
   const shown = useMemo(() => {
-    if (view === 'image') {
-      return kindResources.filter((r) => {
+    const filtered = kindResources.filter((r) => {
+      if (view === 'image') {
         if (typeFilter && fileType(r) !== typeFilter) return false
-        return !(hideSmall && isSmall(r, dims))
-      })
+        if (hideSmall && isSmall(r, dims)) return false
+      }
+      if (trimmedQuery) {
+        const haystack = `${r.filename} ${fileType(r)}`.toLowerCase()
+        if (!haystack.includes(trimmedQuery)) return false
+      }
+      return true
+    })
+    if (sort === 'default') return filtered
+
+    const areaOf = (r: Resource) => {
+      const d = r.width && r.height ? [r.width, r.height] : dims[r.url]
+      return d ? (d[0] ?? 0) * (d[1] ?? 0) : 0
     }
-    return trimmedQuery
-      ? kindResources.filter((r) => r.filename.toLowerCase().includes(trimmedQuery) || fileType(r).toLowerCase().includes(trimmedQuery))
-      : kindResources
-  }, [kindResources, view, typeFilter, hideSmall, dims, trimmedQuery])
+    const byName = (a: Resource, b: Resource) => a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' })
+    // Largest first; unknown (0) values sort last.
+    const desc = (f: (r: Resource) => number) => (a: Resource, b: Resource) => (f(b) || -1) - (f(a) || -1) || byName(a, b)
+    if (sort === 'name') return filtered.toSorted(byName)
+    if (sort === 'type') return filtered.toSorted((a, b) => fileType(a).localeCompare(fileType(b)) || byName(a, b))
+    return filtered.toSorted(sort === 'size' ? desc((r) => sizes[r.url] ?? 0) : desc(areaOf))
+  }, [kindResources, view, typeFilter, hideSmall, dims, trimmedQuery, sort, sizes])
+  const visible = useMemo(() => shown.slice(0, visibleCount), [shown, visibleCount])
+  const remaining = shown.length - visible.length
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE)
+  }, [scan, view, query, hideSmall, typeFilter, sort])
   const shownSelected = useMemo(() => shown.filter((r) => selected.has(r.url)), [shown, selected])
   const bulkTargets = shownSelected.length ? shownSelected : shown
   const bulkActionable = useMemo(() => bulkTargets.filter((r) => !inFlightUrls.has(r.url)), [bulkTargets, inFlightUrls])
@@ -288,6 +384,7 @@ export function App() {
     setQuery('')
     setHideSmall(false)
     setTypeFilter(null)
+    setSort('default')
   }
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
@@ -350,6 +447,12 @@ export function App() {
 
       {scanError && <p className="notice error" role="alert">{scanError}</p>}
 
+      {scan?.skippedData && view === 'image' && (
+        <p className="notice info" role="status">
+          Some inline data images were skipped to keep the scan responsive.
+        </p>
+      )}
+
       <section
         id={`panel-${view}`}
         role="tabpanel"
@@ -404,16 +507,26 @@ export function App() {
               </div>
             )}
 
-            {view === 'document' && kindResources.length > 1 && (
+            {kindResources.length > 1 && (
               <div className="filter-bar">
                 <input
                   type="search"
                   className="filter-input"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter documents by name or type…"
-                  aria-label="Filter documents"
+                  placeholder={view === 'image' ? 'Filter images by name or type…' : 'Filter documents by name or type…'}
+                  aria-label={view === 'image' ? 'Filter images' : 'Filter documents'}
                 />
+                <select
+                  className="sort-select"
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as SortKey)}
+                  aria-label="Sort resources"
+                >
+                  {SORT_OPTIONS.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
               </div>
             )}
 
@@ -459,7 +572,7 @@ export function App() {
                   </button>
                 </div>
                 <ul className="list">
-                  {shown.map((r) => {
+                  {visible.map((r) => {
                     const job = statusByUrl.get(r.url)
                     const busy = job?.state === 'queued' || job?.state === 'downloading'
                     const d = r.width && r.height ? [r.width, r.height] : dims[r.url]
@@ -472,6 +585,8 @@ export function App() {
                         busy={busy}
                         onCheck={toggle}
                         onDownload={downloadOne}
+                        onCopy={copyUrl}
+                        onOpen={openUrl}
                         onDims={recordDims}
                         meta={[fileType(r), d && `${d[0]}×${d[1]}`, formatBytes(sizes[r.url] ?? job?.bytes)].filter(Boolean).join(' · ')}
                         job={job}
@@ -480,6 +595,13 @@ export function App() {
                     )
                   })}
                 </ul>
+                {remaining > 0 && (
+                  <div className="load-more">
+                    <button type="button" className="ghost" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
+                      Show {Math.min(PAGE_SIZE, remaining)} more ({remaining} remaining)
+                    </button>
+                  </div>
+                )}
               </>
             ) : kindResources.length > 0 ? (
               <div className="empty">
@@ -537,7 +659,16 @@ export function App() {
           />
         )}
 
-        {view === 'settings' && <SettingsPanel settings={settings} save={saveSettings} sites={sites} setSite={setSite} />}
+        {view === 'settings' && (
+          <SettingsPanel
+            settings={settings}
+            save={saveSettings}
+            sites={sites}
+            setSite={setSite}
+            reset={resetSettings}
+            clearSites={clearSites}
+          />
+        )}
       </section>
     </main>
   )

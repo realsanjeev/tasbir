@@ -1,0 +1,37 @@
+# Changelog
+
+## Unreleased — 1.0.0
+
+### Added
+
+- Cross-frame scanning: images and documents inside same- and cross-origin iframes are merged into the popup list.
+- More image sources: `twitter:image`, `og:image:secure_url`, preload links, image inputs, SVG `<image>`, video posters, pseudo-element backgrounds, `image-set()`, lazy background attributes, and more lazy image attributes.
+- Lazy/high-resolution ranking so an explicit `data-src`/`data-srcset` wins over a real low-resolution placeholder.
+- Document detection from `a[type]`, `citation_pdf_url`, `bepress_citation_pdf_url`, `link[rel=alternate][type]`, and document extensions in download query strings.
+- Popup search/sort for images and documents; copy-link and open-in-new-tab row actions; incremental 100-row rendering.
+- History text search and “Failed only” filter, plus retry-all-failed.
+- Per-job cancel and cancel-all (queued, downloading, packing and blob-download states).
+- ZIP progress, cancel, 500-file/1 GiB caps, streaming byte budget, serialized body reads, ZIP32 guards, and a 5-minute per-file timeout.
+- Toolbar badge with the active queue count.
+- One-per-batch completion notification with a Settings toggle.
+- Right-click menus for images, links and opening the popup.
+- `Alt+Shift+R` suggested shortcut to open the popup.
+- First-run welcome page explaining site access and the save methods.
+- Configurable simultaneous downloads (1–6), settings reset, and clear-per-site-off-list.
+- Windows reserved-name protection and a download path-length budget.
+- Rate-limited (429) error text.
+
+### Changed
+
+- `chrome.downloads.onErased` is handled; erased downloads no longer leave stuck queue entries.
+- Start failures are mapped to URL, disk, or network errors instead of always “unsupported URL”.
+- Missing `Content-Type` remains accepted, with the completion MIME check as the safety net.
+- Inline data payloads are capped at 8 MiB per merged scan; the popup warns when images were skipped.
+- Settings folder/minimum-size edits save after a short debounce, so closing the popup mid-edit no longer loses the value.
+
+### Fixed
+
+- A thumbnail linking to a different image no longer downloads the linked image instead of the hovered one.
+- ZIP selections no longer include items already downloading, and single remaining items download normally instead of as a one-file ZIP.
+- Cancelling a ZIP download releases its blob.
+- Fast erase/start races no longer leave `downloading` jobs behind.

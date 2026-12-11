@@ -38,6 +38,31 @@ describe('download queue', () => {
     expect(done).toMatchObject({ url: 'https://example.com/img/1.jpg', state: 'done', bytes: 1234 })
   })
 
+  it('honours the simultaneous-download setting', async () => {
+    await c.storage.sync.set({ settings: { concurrency: 1 } })
+    await sw.enqueue([1, 2, 3].map((n) => req(n)), 'popup')
+    await flush()
+    expect(c.downloads.download).toHaveBeenCalledTimes(1)
+
+    await finishDownload(1, 'complete')
+    expect(c.downloads.download).toHaveBeenCalledTimes(2)
+
+    await c.storage.sync.set({ settings: { concurrency: 5 } })
+    await finishDownload(2, 'complete')
+    await flush()
+    expect(c.downloads.download).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not let a ZIP that is still packing take a download slot', async () => {
+    await c.storage.sync.set({ settings: { concurrency: 1 } })
+    await c.storage.session.set({
+      jobs: [{ ...req(9), id: 'pack', url: 'zip:pack', kind: 'document', filename: 'P.zip', state: 'downloading', origin: 'popup', time: 0 }],
+    })
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    expect(c.downloads.download).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects unsupported URLs before downloading, and notifies the overlay tab', async () => {
     await sw.enqueue([req(2, { url: 'blob:https://example.com/x' })], 'overlay', 7)
     await flush()
@@ -184,7 +209,7 @@ describe('filename and MIME check', () => {
     const suggest = vi.fn()
     c.downloads.download.mockImplementationOnce(async ({ url }: { url: string }) => {
       c.downloads._items.set(55, { id: 55, url, filename: 'download', mime: 'image/jpeg', state: 'in_progress', fileSize: 0 } as unknown as chrome.downloads.DownloadItem)
-      c.storage.session.get.mockImplementationOnce(async (k?: string) => {
+      c.storage.session.get.mockImplementationOnce(async (k?: string | string[]) => {
         await gate.promise
         return realGet(k)
       })
@@ -331,6 +356,248 @@ describe('runtime messages and commands', () => {
     expect(c.offscreen.closeDocument).toHaveBeenCalledTimes(1)
   })
 
+  it('marks an erased download cancelled, releases its blob and starts the next queued job', async () => {
+    c.runtime.sendMessage.mockResolvedValue({ remaining: 0 } as never)
+    await c.storage.session.set({
+      jobs: [
+        { ...req(1), id: 'erased', url: 'blob:chrome-extension://ext/erased', downloadId: 5, kind: 'document', filename: 'Erased.zip', state: 'downloading', origin: 'popup', time: 0 },
+        { ...req(2), id: 'next', state: 'queued', origin: 'popup', time: 0 },
+      ],
+    })
+    await sw.onErased(5)
+    await flush()
+    expect((await history()).find((j) => j.id === 'erased')).toMatchObject({ state: 'failed', error: 'cancelled' })
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/erased' })
+    expect((await jobs()).some((j) => j.id === 'next' && j.state === 'downloading')).toBe(true)
+
+    // An id that is not ours is a no-op.
+    const before = (await history()).length
+    await sw.onErased(999)
+    expect((await history()).length).toBe(before)
+  })
+
+  it('cancels every queued and downloading job', async () => {
+    await sw.enqueue([1, 2, 3, 4].map((n) => req(n)), 'popup')
+    await flush()
+    expect(await sw.cancelAll()).toBe(true)
+    await flush()
+    expect(await jobs()).toEqual([])
+    const h = await history()
+    expect(h).toHaveLength(4)
+    expect(h.every((j) => j.state === 'failed' && j.error === 'cancelled')).toBe(true)
+  })
+
+  it('marks a download cancelled when Chrome erased it before the id was stored', async () => {
+    c.downloads.download.mockImplementationOnce(async () => 42)
+    await sw.enqueue([req(12)], 'popup')
+    await flush()
+    expect((await history())[0]).toMatchObject({ state: 'failed', error: 'cancelled' })
+  })
+
+  it('maps download-start failures instead of blaming the URL', async () => {
+    c.downloads.download.mockRejectedValueOnce(new Error('Invalid URL'))
+    await sw.enqueue([req(9)], 'popup')
+    await flush()
+    expect((await history())[0]).toMatchObject({ state: 'failed', error: 'unsupported-url' })
+
+    c.downloads.download.mockRejectedValueOnce(new Error('FILE_NO_SPACE'))
+    await sw.enqueue([req(10)], 'popup')
+    await flush()
+    expect((await history())[0]).toMatchObject({ state: 'failed', error: 'disk' })
+
+    c.downloads.download.mockRejectedValueOnce(new Error('Network connection lost'))
+    await sw.enqueue([req(11)], 'popup')
+    await flush()
+    expect((await history())[0]).toMatchObject({ state: 'failed', error: 'network' })
+  })
+
+  it('cancels a downloading job, records it as cancelled and starts the next queued one', async () => {
+    await sw.enqueue([1, 2, 3, 4].map((n) => req(n)), 'popup')
+    await flush()
+    const target = (await jobs()).find((j) => j.url.endsWith('/1.jpg'))!
+    expect(target.downloadId).toBeDefined()
+
+    expect(await sw.cancelJob(target.id)).toBe(true)
+    await flush()
+    expect(c.downloads.cancel).toHaveBeenCalledWith(target.downloadId)
+    expect((await history()).find((j) => j.id === target.id)).toMatchObject({ state: 'failed', error: 'cancelled' })
+    expect((await jobs()).filter((j) => j.state === 'downloading')).toHaveLength(3)
+  })
+
+  it('releases the blob when cancelling a ZIP download that already started', async () => {
+    c.runtime.sendMessage.mockResolvedValue({ remaining: 0 } as never)
+    await c.storage.session.set({
+      jobs: [{
+        ...req(1), id: 'zip-blob', url: 'blob:chrome-extension://ext/zip', downloadId: 9,
+        kind: 'document', filename: 'Start.zip', state: 'downloading', origin: 'popup', time: 0,
+      }],
+    })
+    expect(await sw.cancelJob('zip-blob')).toBe(true)
+    await flush()
+    expect(c.downloads.cancel).toHaveBeenCalledWith(9)
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/zip' })
+    expect((await history()).find((j) => j.id === 'zip-blob')).toMatchObject({ state: 'failed', error: 'cancelled' })
+  })
+
+  it('cancels a packing ZIP job through the offscreen document', async () => {
+    c.runtime.sendMessage.mockResolvedValue({ remaining: 0 } as never)
+    await c.storage.session.set({
+      jobs: [{ ...req(1), id: 'zip-cancel', url: 'zip:pack', kind: 'document', filename: 'Pack.zip', state: 'downloading', origin: 'popup', time: 0 }],
+    })
+    expect(await sw.cancelJob('zip-cancel')).toBe(true)
+    await flush()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'cancelZip', id: 'zip-cancel' })
+    expect((await history()).find((j) => j.id === 'zip-cancel')).toMatchObject({ state: 'failed', error: 'cancelled', url: '' })
+  })
+
+  it('stores ZIP packing progress reported by the offscreen document', async () => {
+    await c.storage.session.set({
+      jobs: [{ ...req(1), id: 'zip-progress', url: 'zip:pack', kind: 'document', filename: 'Pack.zip', state: 'downloading', origin: 'popup', time: 0 }],
+    })
+    const [onMessage] = c.runtime.onMessage.listeners
+    onMessage!(
+      { type: 'zipProgress', id: 'zip-progress', done: 2, total: 5 },
+      { id: 'ext', url: 'chrome-extension://ext/offscreen.html' },
+      vi.fn(),
+    )
+    await flush()
+    expect((await jobs())[0]?.zipProgress).toEqual({ done: 2, total: 5 })
+  })
+
+  it('marks a too-large ZIP as one failed job without flooding history with item rows', async () => {
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      const m = msg as { target?: string; type?: string }
+      if (m.target === 'offscreen' && m.type === 'packZip') {
+        return { ok: false, failed: [{ item: req(1), error: 'too-large' }], error: 'too-large', remaining: 0 }
+      }
+      return true
+    }) as never)
+
+    await sw.enqueueZip([req(1)], 'Big')
+    await flush()
+    const h = await history()
+    expect(h.find((j) => j.filename === 'Big.zip')).toMatchObject({ state: 'failed', error: 'too-large', url: '' })
+    expect(h.filter((j) => j.url === req(1).url)).toHaveLength(0)
+  })
+
+  it('keeps the toolbar badge in sync with the active queue', async () => {
+    await sw.enqueue([1, 2, 3].map((n) => req(n)), 'popup')
+    await flush()
+    expect(c.action.setBadgeText).toHaveBeenLastCalledWith({ text: '3' })
+
+    await finishDownload(1, 'complete')
+    expect(c.action.setBadgeText).toHaveBeenLastCalledWith({ text: '2' })
+    await finishDownload(2, 'complete')
+    expect(c.action.setBadgeText).toHaveBeenLastCalledWith({ text: '1' })
+    await finishDownload(3, 'complete')
+    expect(c.action.setBadgeText).toHaveBeenLastCalledWith({ text: '' })
+  })
+
+  it('installs context menus and opens the welcome page only on install', async () => {
+    const [onInstalled] = c.runtime.onInstalled.listeners
+    onInstalled!({ reason: 'install' } as chrome.runtime.InstalledDetails)
+    await flush()
+    expect(c.contextMenus.removeAll).toHaveBeenCalled()
+    expect(c.contextMenus.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'download-image', contexts: ['image'] }))
+    expect(c.contextMenus.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'download-link', contexts: ['link'] }))
+    expect(c.contextMenus.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'open-saver', contexts: ['page'] }))
+    expect(c.tabs.create).toHaveBeenCalledWith({ url: 'chrome-extension://ext/welcome.html' })
+
+    c.tabs.create.mockClear()
+    onInstalled!({ reason: 'update' } as chrome.runtime.InstalledDetails)
+    await flush()
+    expect(c.tabs.create).not.toHaveBeenCalled()
+
+    c.contextMenus.removeAll.mockClear()
+    const [onStartup] = c.runtime.onStartup.listeners
+    onStartup!()
+    expect(c.contextMenus.removeAll).toHaveBeenCalled()
+  })
+
+  it('downloads context-menu image and link targets, ignores unknown links, and opens the popup', async () => {
+    await sw.onMenuClick(
+      { menuItemId: 'download-image', srcUrl: 'https://example.com/pic.png', pageUrl: 'https://example.com/page' } as chrome.contextMenus.OnClickData,
+      { id: 5, url: 'https://example.com/page' } as chrome.tabs.Tab,
+    )
+    await flush()
+    expect((await jobs()).find((j) => j.url === 'https://example.com/pic.png')).toMatchObject({
+      kind: 'image', pageUrl: 'https://example.com/page', origin: 'popup',
+    })
+
+    await sw.onMenuClick(
+      { menuItemId: 'download-link', linkUrl: 'https://example.com/doc.pdf', pageUrl: 'https://example.com/page' } as chrome.contextMenus.OnClickData,
+      { id: 5 } as chrome.tabs.Tab,
+    )
+    await flush()
+    expect((await jobs()).find((j) => j.url === 'https://example.com/doc.pdf')).toMatchObject({ kind: 'document' })
+
+    const before = (await jobs()).length
+    await sw.onMenuClick({ menuItemId: 'download-link', linkUrl: 'https://example.com/page.html' } as chrome.contextMenus.OnClickData)
+    await flush()
+    expect((await jobs()).length).toBe(before)
+
+    await sw.onMenuClick({ menuItemId: 'open-saver' } as chrome.contextMenus.OnClickData, { id: 5, windowId: 7 } as chrome.tabs.Tab)
+    expect(c.action.openPopup).toHaveBeenCalledWith({ windowId: 7 })
+  })
+
+  it('sends one summary notification when a batch finishes', async () => {
+    await sw.enqueue([req(1), req(2)], 'popup')
+    await flush()
+    await finishDownload(1, 'complete')
+    expect(c.notifications.create).not.toHaveBeenCalled() // batch still running
+    await finishDownload(2, 'complete')
+    await flush()
+    expect(c.notifications.create).toHaveBeenCalledTimes(1)
+    expect(c.notifications.create).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'basic',
+      title: 'Resource Saver finished',
+      message: '2 of 2 saved.',
+    }))
+  })
+
+  it('does not notify for a single download or for in-page button downloads', async () => {
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    await finishDownload(1, 'complete')
+    await sw.enqueue([req(2), req(3)], 'overlay', 5)
+    await flush()
+    await finishDownload(2, 'complete')
+    await finishDownload(3, 'complete')
+    await flush()
+    expect(c.notifications.create).not.toHaveBeenCalled()
+  })
+
+  it('includes failures in the summary and respects the notification setting', async () => {
+    await sw.enqueue([req(1), req(2)], 'popup')
+    await flush()
+    await finishDownload(1, 'complete')
+    await finishDownload(2, 'interrupted', 'SERVER_FORBIDDEN')
+    await flush()
+    expect(c.notifications.create).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Resource Saver finished with errors',
+      message: '1 of 2 saved, 1 failed.',
+    }))
+
+    c.notifications.create.mockClear()
+    await c.storage.sync.set({ settings: { notify: false } })
+    await sw.enqueue([req(3), req(4)], 'popup')
+    await flush()
+    await finishDownload(3, 'complete')
+    await finishDownload(4, 'complete')
+    await flush()
+    expect(c.notifications.create).not.toHaveBeenCalled()
+  })
+
+  it('skips the notification while the popup is open', async () => {
+    c.runtime.getContexts.mockResolvedValue([{ contextType: 'POPUP' }] as never)
+    await sw.enqueue([req(1), req(2)], 'popup')
+    await flush()
+    await finishDownload(1, 'complete')
+    await finishDownload(2, 'complete')
+    await flush()
+    expect(c.notifications.create).not.toHaveBeenCalled()
+  })
+
   it('reconciles orphaned zip: and blob: jobs on service-worker restart without re-downloading them', async () => {
     c.runtime.sendMessage.mockResolvedValue({ remaining: 0 } as never)
     await c.storage.session.set({
@@ -348,5 +615,7 @@ describe('runtime messages and commands', () => {
     const h = await history()
     expect(h.find((j) => j.id === 'z1')).toMatchObject({ state: 'failed', error: 'cancelled', url: '' })
     expect(h.find((j) => j.id === 'z2')).toMatchObject({ state: 'failed', error: 'cancelled', url: '' })
+    // The offscreen page may still be packing z1 for the dead worker; nothing else needs it, so it is closed.
+    expect(c.offscreen.closeDocument).toHaveBeenCalled()
   })
 })

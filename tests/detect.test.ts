@@ -67,6 +67,25 @@ describe('image detectors', () => {
     expect(bestImageUrl(document.querySelector('img')!)).toBe(`${B}/img/retina.avif`)
   })
 
+  it('caps inline data payloads and flags skipped images', () => {
+    const data = `data:image/png;base64,${'A'.repeat(80)}`
+    document.documentElement.innerHTML = `
+      <head><title>Data</title></head>
+      <body>
+        <img src="${data}" width="400" height="300">
+        <img src="/img/real.jpg" width="400" height="300">
+      </body>
+    `
+    const capped = scan(document, 32, 50)
+    expect(capped.skippedData).toBe(true)
+    expect(capped.resources.some((r) => r.url.startsWith('data:'))).toBe(false)
+    expect(capped.resources.some((r) => r.url.endsWith('/img/real.jpg'))).toBe(true)
+
+    const kept = scan(document, 32, 1000)
+    expect(kept.skippedData).toBeUndefined()
+    expect(kept.resources.some((r) => r.url.startsWith('data:'))).toBe(true)
+  })
+
   it('detects images and documents inside open Shadow DOM', () => {
     document.documentElement.innerHTML = '<head><title>Shadow</title></head><body><div id="host"></div></body>'
     const host = document.getElementById('host')!
@@ -145,6 +164,106 @@ describe('image detectors', () => {
     const img = document.querySelector('img')!
     Object.defineProperty(img, 'currentSrc', { value: `${B}/wp/photo-1024x683.jpg`, configurable: true })
     expect(bestImageUrl(img)).toBe(`${B}/wp/photo.jpg`)
+  })
+
+  it('prefers explicit lazy sources over a real low-res placeholder src', () => {
+    document.documentElement.innerHTML = `
+      <head><title>Lazy</title></head>
+      <body>
+        <img id="plain" src="/img/low.jpg" data-src="/img/high-one.jpg" width="400" height="300">
+        <img id="sized" src="/img/low.jpg" data-src="/img/high-two-1200x800.jpg" width="400" height="300">
+        <img id="set" src="/img/low.jpg" data-srcset="/img/high-three-1600x900.jpg 1600w" width="400" height="300">
+        <img id="lazy-attr" src="/img/low.jpg" data-lazy="/img/high-four.jpg" width="400" height="300">
+      </body>
+    `
+    expect(bestImageUrl(document.getElementById('plain')!)).toBe(`${B}/img/high-one.jpg`)
+    expect(bestPageImageUrl(document.getElementById('plain')!)).toBe(`${B}/img/high-one.jpg`)
+    expect(bestImageUrl(document.getElementById('sized')!)).toBe(`${B}/img/high-two-1200x800.jpg`)
+    expect(bestImageUrl(document.getElementById('set')!)).toBe(`${B}/img/high-three-1600x900.jpg`)
+    expect(bestImageUrl(document.getElementById('lazy-attr')!)).toBe(`${B}/img/high-four.jpg`)
+    const urls = scan(document, 32).resources.map((r) => r.url)
+    expect(urls).toEqual(expect.arrayContaining([
+      `${B}/img/high-one.jpg`, `${B}/img/high-two-1200x800.jpg`, `${B}/img/high-three-1600x900.jpg`, `${B}/img/high-four.jpg`,
+    ]))
+    expect(urls).not.toContain(`${B}/img/low.jpg`)
+  })
+
+  it('keeps a thumbnail’s own URL when its link points at a different image', () => {
+    document.documentElement.innerHTML = `
+      <head><title>Links</title></head>
+      <body>
+        <a href="/img/other-large.jpg"><img id="different" src="/img/thumb-of-cat.jpg" width="400" height="300"></a>
+        <a href="/img/cat.jpg"><img id="same" src="/img/cat-400x300.jpg" width="400" height="300"></a>
+      </body>
+    `
+    expect(bestImageUrl(document.getElementById('different')!)).toBe(`${B}/img/thumb-of-cat.jpg`)
+    expect(bestPageImageUrl(document.getElementById('different')!)).toBe(`${B}/img/thumb-of-cat.jpg`)
+    expect(bestImageUrl(document.getElementById('same')!)).toBe(`${B}/img/cat.jpg`)
+    const urls = scan(document, 32).resources.map((r) => r.url)
+    expect(urls).toContain(`${B}/img/thumb-of-cat.jpg`)
+    expect(urls).toContain(`${B}/img/other-large.jpg`)
+    expect(urls).toContain(`${B}/img/cat.jpg`)
+  })
+
+  it('finds social, preload and image_src URLs', () => {
+    document.documentElement.innerHTML = `
+      <head>
+        <title>Meta</title>
+        <meta property="og:image" content="/img/og.jpg">
+        <meta name="twitter:image" content="/img/twitter.jpg">
+        <link rel="preload" as="image" href="/img/preload.jpg" imagesrcset="/img/preload-400.jpg 400w, /img/preload-1200.jpg 1200w">
+        <link rel="image_src" href="/img/image-src.jpg">
+      </head>
+      <body></body>
+    `
+    const urls = scan(document, 32).resources.map((r) => r.url)
+    expect(urls).toEqual(expect.arrayContaining([
+      `${B}/img/og.jpg`, `${B}/img/twitter.jpg`, `${B}/img/image-src.jpg`, `${B}/img/preload-1200.jpg`,
+    ]))
+    expect(urls).not.toContain(`${B}/img/preload.jpg`)
+  })
+
+  it('finds image inputs, SVG images and non-GIF video posters', () => {
+    document.documentElement.innerHTML = `
+      <head><title>Media</title></head>
+      <body>
+        <input id="button" type="image" src="/img/button.png" width="400" height="300">
+        <svg width="400" height="300"><image id="svg" href="/img/svg-image.jpg" width="400" height="300"></image></svg>
+        <video id="poster-video" controls poster="/img/poster.jpg" src="/video/movie.mp4" width="400" height="300"></video>
+      </body>
+    `
+    expect(bestImageUrl(document.getElementById('button')!)).toBe(`${B}/img/button.png`)
+    expect(bestImageUrl(document.getElementById('svg')!)).toBe(`${B}/img/svg-image.jpg`)
+    expect(bestImageUrl(document.getElementById('poster-video')!)).toBe(`${B}/img/poster.jpg`)
+    const urls = scan(document, 32).resources.map((r) => r.url)
+    expect(urls).toEqual(expect.arrayContaining([
+      `${B}/img/button.png`, `${B}/img/svg-image.jpg`, `${B}/img/poster.jpg`,
+    ]))
+  })
+
+  it('finds pseudo-element, image-set and lazy background attributes', () => {
+    document.documentElement.innerHTML = `
+      <head>
+        <title>Backgrounds</title>
+        <style>
+          #pseudo::before { content: ''; display: block; width: 400px; height: 300px; background-image: url('/img/pseudo.jpg'); }
+          #set { width: 400px; height: 300px; background-image: image-set(url('/img/set-1x.jpg') 1x, url('/img/set-2x.jpg') 2x); }
+        </style>
+      </head>
+      <body>
+        <div id="pseudo"></div>
+        <div id="set"></div>
+        <div id="lazy-bg" data-bg="/img/lazy-bg.jpg" style="width: 400px; height: 300px"></div>
+      </body>
+    `
+    expect(bestImageUrl(document.getElementById('pseudo')!)).toBe(`${B}/img/pseudo.jpg`)
+    expect(bestImageUrl(document.getElementById('set')!)).toBe(`${B}/img/set-2x.jpg`)
+    expect(bestImageUrl(document.getElementById('lazy-bg')!)).toBe(`${B}/img/lazy-bg.jpg`)
+    const urls = scan(document, 32).resources.map((r) => r.url)
+    expect(urls).toEqual(expect.arrayContaining([
+      `${B}/img/pseudo.jpg`, `${B}/img/set-2x.jpg`, `${B}/img/lazy-bg.jpg`,
+    ]))
+    expect(urls).not.toContain(`${B}/img/set-1x.jpg`)
   })
 
   it('downloads a focused Shadow DOM image via downloadFocused when the overlay is disabled', async () => {
@@ -233,6 +352,31 @@ describe('document detectors', () => {
   it('decodes filenames from document URLs', () => {
     load('documents.html')
     expect(scan(document, 32).resources.find((r) => r.url.includes('Annual'))?.filename).toBe('Annual Report.PDF')
+  })
+
+  it('finds PDFs from type attributes, citation metadata and download endpoints', () => {
+    document.documentElement.innerHTML = `
+      <head>
+        <title>Papers</title>
+        <meta name="citation_pdf_url" content="/paper/download/123">
+        <meta name="bepress_citation_pdf_url" content="https://example.org/bepress/456">
+        <link rel="alternate" type="application/pdf" href="/paper/alternate">
+        <link rel="alternate" type="application/vnd.openxmlformats-officedocument.wordprocessingml.document" href="/paper/report.docx">
+      </head>
+      <body>
+        <a href="/download?id=9" type="application/pdf">Typed</a>
+        <a href="/download?file=report.pdf">Query</a>
+        <a href="/about.html">About</a>
+        <a href="javascript:void(0)">JS</a>
+      </body>
+    `
+    const docs = scan(document, 32).resources.filter((r) => r.kind === 'document').map((r) => r.url).sort()
+    expect(docs).toEqual(
+      [
+        `${B}/download?file=report.pdf`, `${B}/download?id=9`, `${B}/paper/alternate`,
+        `${B}/paper/download/123`, `${B}/paper/report.docx`, 'https://example.org/bepress/456',
+      ].sort(),
+    )
   })
 
   it('unwrapViewer leaves non-viewer URLs alone and does not fabricate relative document URLs from links or iframes', () => {

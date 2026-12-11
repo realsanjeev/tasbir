@@ -19,6 +19,26 @@ function zipFileNames(filePath: string): string[] {
   return names
 }
 
+test('welcome page explains the extension', async ({ context, sw }) => {
+  const id = new URL(sw.url()).host
+  const page = await context.newPage()
+  await page.goto(`chrome-extension://${id}/welcome.html`)
+  await expect(page.getByRole('heading', { name: 'Resource Saver is ready' })).toBeVisible()
+  await expect(page.getByText(/Nothing is sent to a server/i)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Got it' })).toBeVisible()
+})
+
+test('popup scans images and documents inside iframes', async ({ context, sw }) => {
+  const page = await context.newPage()
+  await page.goto(`${SITE}/frames.html`)
+  const popup = await openPopup(context, sw, `${SITE}/frames.html`)
+  await expect(popup.getByRole('tab', { name: 'Images (2)' })).toBeVisible()
+  await expect(popup.getByRole('tab', { name: 'Documents (1)' })).toBeVisible()
+  await expect(popup.getByText('in-frame.png')).toBeVisible()
+  await popup.getByRole('tab', { name: 'Documents (1)' }).click()
+  await expect(popup.getByText('report.pdf')).toBeVisible()
+})
+
 test('popup bundles bulk images and documents into a single ZIP by default', async ({ context, sw }) => {
   const page = await context.newPage()
   await page.goto(`${SITE}/gallery.html`)
@@ -34,6 +54,21 @@ test('popup bundles bulk images and documents into a single ZIP by default', asy
   await popup.getByRole('button', { name: 'Download all as ZIP (2)' }).click()
   const docZip = await waitForDownload(sw, (d) => d.id !== imgZip.id && d.filename.endsWith('.zip'))
   expect(zipFileNames(docZip.filename).sort()).toEqual(['Quarterly Export.pdf', 'report.pdf'])
+})
+
+test('reports ZIP packing progress from the offscreen document', async ({ context, sw }) => {
+  const page = await context.newPage()
+  await page.goto(`${SITE}/slow.html`)
+  const popup = await openPopup(context, sw, `${SITE}/slow.html`)
+  await expect(popup.getByRole('tab', { name: 'Images (6)' })).toBeVisible()
+  await popup.getByRole('button', { name: 'Download all as ZIP (6)' }).click()
+  await expect.poll(async () => sw.evaluate(async () => {
+    type StoredJob = { url?: string; filename?: string; zipProgress?: { done: number } }
+    const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: StoredJob[] }
+    const { history = [] } = (await chrome.storage.local.get('history')) as { history?: StoredJob[] }
+    const zip = [...jobs, ...history].find((j) => j.url?.startsWith('zip:') || j.filename?.endsWith('.zip'))
+    return zip?.zipProgress?.done ?? 0
+  })).toBeGreaterThan(0)
 })
 
 test('popup shows clear errors for 403, 404, 410, expired and wrong-type responses (individual mode)', async ({ context, sw }) => {

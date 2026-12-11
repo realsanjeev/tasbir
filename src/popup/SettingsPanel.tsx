@@ -7,33 +7,47 @@ const MAX_OVERLAY_SIZE = 2000
 
 export type SettingsSave = (patch: Partial<Settings>) => Promise<void>
 
-export function SettingsPanel({ settings, save, sites, setSite }: {
+export function SettingsPanel({ settings, save, sites, setSite, reset, clearSites }: {
   settings: Settings
   save: SettingsSave
   sites: Sites
   setSite: (site: string, on: boolean) => Promise<void>
+  reset: () => Promise<void>
+  clearSites: () => Promise<void>
 }) {
   const [shortcut, setShortcut] = useState<string | null>(null)
   const [minSizeDraft, setMinSizeDraft] = useState(String(settings.minSize))
   const [minSizeError, setMinSizeError] = useState<string | null>(null)
   const [folderDraft, setFolderDraft] = useState(settings.folder)
   const [notice, setNotice] = useState<{ ok: boolean } | null>(null)
+  const [confirmReset, setConfirmReset] = useState(false)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const minSizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const folderTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const minSizeFocused = useRef(false)
+  const folderFocused = useRef(false)
 
   useEffect(() => {
     void chrome.commands.getAll().then((c) => {
       const cmd = c.find((x) => x.name === 'download-image')
       if (cmd) setShortcut(cmd.shortcut ?? '')
     })
-    return () => clearTimeout(savedTimer.current)
+    return () => {
+      clearTimeout(savedTimer.current)
+      clearTimeout(minSizeTimer.current)
+      clearTimeout(folderTimer.current)
+    }
   }, [])
 
+  // Don't let a debounced save's storage echo overwrite what the user is currently typing.
   useEffect(() => {
+    if (minSizeFocused.current) return
     setMinSizeDraft(String(settings.minSize))
     setMinSizeError(null)
   }, [settings.minSize])
 
   useEffect(() => {
+    if (folderFocused.current) return
     setFolderDraft(settings.folder)
   }, [settings.folder])
 
@@ -59,19 +73,36 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
     return ok ? n : null
   }
   const commitMinSize = (raw: string) => {
+    clearTimeout(minSizeTimer.current)
     const n = checkMinSize(raw)
     if (n !== null && n !== settings.minSize) persist(save({ minSize: n }))
+  }
+
+  /** Save after a short pause so closing the popup mid-edit doesn't lose the value. */
+  const scheduleMinSize = (raw: string) => {
+    clearTimeout(minSizeTimer.current)
+    const n = checkMinSize(raw)
+    if (n === null || n === settings.minSize) return
+    minSizeTimer.current = setTimeout(() => persist(save({ minSize: n })), 600)
   }
 
   const sanitizedFolder = sanitizeFolder(folderDraft)
   const folderChangedBySanitizer = folderDraft.trim() !== '' && sanitizedFolder !== folderDraft.trim()
 
   const commitFolder = (raw: string) => {
+    clearTimeout(folderTimer.current)
     const next = sanitizeFolder(raw)
     setFolderDraft(next)
     if (next !== settings.folder) {
       persist(save({ folder: next }))
     }
+  }
+
+  const scheduleFolder = (raw: string) => {
+    clearTimeout(folderTimer.current)
+    const next = sanitizeFolder(raw)
+    if (next === settings.folder) return
+    folderTimer.current = setTimeout(() => persist(save({ folder: next })), 600)
   }
 
   const offSites = Object.keys(sites)
@@ -108,11 +139,15 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
             value={minSizeDraft}
             aria-invalid={minSizeError !== null}
             aria-describedby={minSizeError ? 'min-size-error' : undefined}
+            onFocus={() => { minSizeFocused.current = true }}
             onChange={(e) => {
               setMinSizeDraft(e.target.value)
-              checkMinSize(e.target.value)
+              scheduleMinSize(e.target.value)
             }}
-            onBlur={() => commitMinSize(minSizeDraft)}
+            onBlur={() => {
+              minSizeFocused.current = false
+              commitMinSize(minSizeDraft)
+            }}
           />
         </label>
         {minSizeError && (
@@ -130,6 +165,20 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
             </button>
           </p>
         )}
+      </div>
+
+      <div className="field">
+        <label>
+          Simultaneous downloads
+          <select
+            value={Math.min(6, Math.max(1, settings.concurrency))}
+            onChange={(e) => persist(save({ concurrency: Number(e.target.value) }))}
+          >
+            {[1, 2, 3, 4, 5, 6].map((n) => (
+              <option key={n} value={n}>{n}</option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <div className="field">
@@ -159,6 +208,17 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
         </label>
       </div>
 
+      <div className="field check">
+        <label>
+          <input
+            type="checkbox"
+            checked={settings.notify}
+            onChange={(e) => persist(save({ notify: e.target.checked }))}
+          />
+          Notify when a batch finishes
+        </label>
+      </div>
+
       <div className="field">
         <label>
           Save into subfolder of Downloads
@@ -167,8 +227,15 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
             placeholder="(Downloads folder)"
             value={folderDraft}
             aria-describedby={folderChangedBySanitizer ? 'folder-hint' : undefined}
-            onChange={(e) => setFolderDraft(e.target.value)}
-            onBlur={() => commitFolder(folderDraft)}
+            onFocus={() => { folderFocused.current = true }}
+            onChange={(e) => {
+              setFolderDraft(e.target.value)
+              scheduleFolder(e.target.value)
+            }}
+            onBlur={() => {
+              folderFocused.current = false
+              commitFolder(folderDraft)
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
@@ -181,6 +248,24 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
           <p id="folder-hint" className="field-hint">
             Saves to Downloads/{sanitizedFolder || '(root)'}
           </p>
+        )}
+      </div>
+
+      <div className="field settings-actions">
+        {confirmReset ? (
+          <>
+            <button type="button" className="danger" onClick={() => { setConfirmReset(false); persist(reset()) }}>
+              Confirm reset
+            </button>
+            <button type="button" className="ghost" onClick={() => setConfirmReset(false)}>Cancel</button>
+          </>
+        ) : (
+          <button type="button" className="ghost" onClick={() => setConfirmReset(true)}>Reset settings</button>
+        )}
+        {offSites.length > 0 && (
+          <button type="button" className="ghost" onClick={() => persist(clearSites())}>
+            Turn image button on for all sites
+          </button>
         )}
       </div>
 

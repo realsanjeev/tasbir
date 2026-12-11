@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Resource Saver is ready</title>
+    <link rel="stylesheet" href="/src/welcome/welcome.css" />
+  </head>
+  <body>
+    <main>
+      <img class="logo" src="/icons/icon128.png" alt="" width="96" height="96" />
+      <h1>Resource Saver is ready</h1>
+      <p class="lede">Find and download images and documents on the page you’re viewing — individually or as one ZIP.</p>
+
+      <section>
+        <h2>Three ways to save</h2>
+        <ol>
+          <li><strong>Toolbar popup:</strong> open it to list every image and document on the current page.</li>
+          <li><strong>Hover button:</strong> hover an image and click the download button in its corner.</li>
+          <li><strong>Keyboard:</strong> focus an image and press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> (changeable).</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>What it can access</h2>
+        <p>
+          Chrome shows “Read and change all your data on all websites” because the hover button has to recognize
+          images on any page. Resource Saver reads the page to find the images and documents it displays, and
+          downloads only files that page already links or embeds. Nothing is sent to a server we run.
+        </p>
+      </section>
+
+      <div class="actions">
+        <button id="close" type="button">Got it</button>
+        <a href="chrome://extensions/shortcuts">Change the keyboard shortcut</a>
+      </div>
+      <p class="fine">You can turn the hover button off per site from the popup, or globally in Settings.</p>
+    </main>
+    <script type="module" src="/src/welcome/welcome.ts"></script>
+  </body>
+</html>

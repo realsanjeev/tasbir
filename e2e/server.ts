@@ -21,6 +21,10 @@ createServer((req, res) => {
   if (p === '/status/404.png') return send(404, 'text/plain', 'missing')
   if (p === '/fake.png') return send(200, 'text/html', '<html>login required</html>')
   if (p.startsWith('/img/')) return send(200, 'image/png', PNG)
+  if (p.startsWith('/slow/')) {
+    setTimeout(() => send(200, 'image/png', PNG), 400)
+    return
+  }
   if (p === '/files/report.pdf') return send(200, 'application/pdf', PDF)
   if (p === '/files/export') return send(200, 'application/pdf', PDF, { 'content-disposition': 'attachment; filename="Quarterly Export.pdf"' })
   const file = normalize(join(SITE, p === '/' || p.startsWith('/spa/') ? '/spa.html' : p))

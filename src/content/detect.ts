@@ -1,13 +1,20 @@
-import { MAX_RESOURCES, type Resource, type ScanResult } from '../shared/types'
-import { DOC_EXT, IMAGE_EXT, VIDEO_EXT, filenameFromUrl, normalizeUrl, parseSrcset, policyError } from '../shared/url'
+import { MAX_RESOURCES, MAX_SCAN_DATA_BYTES, type Resource, type ScanResult } from '../shared/types'
+import { DOC_EXT, DOC_IN_URL, IMAGE_EXT, VIDEO_EXT, filenameFromUrl, normalizeUrl, parseSrcset, policyError } from '../shared/url'
 import { compareImageQuality, parseImageVariant, type QualityCandidate } from '../shared/variants'
 
 /** Explicit high-resolution hints, best first. */
 const HIRES_ATTRS = ['data-zoom-image', 'data-full', 'data-large', 'data-hi-res-src', 'data-original']
-const LAZY_SRC_ATTRS = ['data-src', 'data-lazy-src']
+const LAZY_SRC_ATTRS = ['data-src', 'data-lazy-src', 'data-lazy', 'data-echo']
 const LAZY_SRCSET_ATTRS = ['data-srcset', 'data-lazy-srcset']
+/** Attributes used by lazy-background libraries in place of a computed background-image. */
+const BACKGROUND_ATTRS = ['data-bg', 'data-background', 'data-background-image', 'data-bg-src']
 /** shortcut: computed-style scan capped; raise if real pages miss backgrounds. */
 const MAX_BG_ELEMENTS = 5000
+/** Pseudo-element styles are checked for the first N elements only, to keep scan time bounded. */
+const MAX_PSEUDO_ELEMENTS = 2000
+const SVG_NS = 'http://www.w3.org/2000/svg'
+const SVG_XLINK_NS = 'http://www.w3.org/1999/xlink'
+const svgHref = (el: Element): string | null => el.getAttribute('href') ?? el.getAttributeNS(SVG_XLINK_NS, 'href')
 
 interface Candidate extends Omit<Resource, 'filename'> {
   actualWidth?: number
@@ -59,49 +66,124 @@ export function tooSmall(w: number, h: number, minSize: number): boolean {
 interface ImageMatch {
   url: string
   srcsetWidth?: number
-  /** True when the URL came from an explicit full-size link or hi-res attribute rather than the thumbnail itself. */
+  /** True when the URL was declared as a full-size source rather than the rendered thumbnail. */
   upgraded?: boolean
+  /** An explicit replacement for the rendered src (hi-res or lazy attribute); considered before the responsive set. */
+  force?: boolean
+  /** Tie-breaker when two candidates have equal quality. */
+  priority?: number
 }
 
-/** Candidate URLs for an <img>, best publicly declared resolution first (comparing across all <picture> sources). */
-function imageMatches(img: HTMLImageElement): ImageMatch[] {
-  const link = normalizeUrl(img.closest('a')?.getAttribute('href'), img.baseURI)
+interface RankedMatch extends ImageMatch {
+  quality: QualityCandidate
+}
+
+/** Higher wins when quality ties. Explicit full-size attributes outrank the responsive set, which outranks src. */
+const IMAGE_PRIORITY = { data: 0, src: 10, currentSrc: 12, link: 15, srcset: 20, lazy: 30, hires: 40 } as const
+
+const isDataUrl = (url: string) => url.startsWith('data:')
+
+interface ImageCandidates {
+  /** URLs the <img>/<picture> itself declares. */
+  own: ImageMatch[]
+  /** A linked image, kept separate so a link to a different asset cannot masquerade as the hovered image. */
+  link: ImageMatch | null
+}
+
+/** Every URL declared for an <img>, with hi-res/lazy attributes marked as explicit replacements for src. */
+function imageCandidates(img: HTMLImageElement): ImageCandidates {
+  const linkUrl = normalizeUrl(img.closest('a')?.getAttribute('href'), img.baseURI)
+  const link: ImageMatch | null =
+    linkUrl && IMAGE_EXT.test(pathOf(linkUrl))
+      ? { url: linkUrl, upgraded: true, priority: IMAGE_PRIORITY.link }
+      : null
+
+  const own: ImageMatch[] = []
+  for (const url of attrs(img, HIRES_ATTRS)) {
+    own.push({ url, upgraded: true, force: true, priority: IMAGE_PRIORITY.hires })
+  }
+  for (const url of attrs(img, LAZY_SRC_ATTRS)) {
+    own.push({ url, upgraded: true, force: true, priority: IMAGE_PRIORITY.lazy })
+  }
+
   const picture = img.parentElement?.tagName === 'PICTURE' ? [...img.parentElement.querySelectorAll('source')] : []
-  const sets = [img, ...picture].flatMap((el) => attrs(el, ['srcset', ...LAZY_SRCSET_ATTRS]))
   const baseWidth = img.naturalWidth || Number(img.getAttribute('width')) || 800
-  const srcsetSorted = sets
-    .flatMap((s) => parseSrcset(s))
-    .sort((a, b) => {
-      const aw = a.unit === 'w' ? a.score : a.score * baseWidth
-      const bw = b.unit === 'w' ? b.score : b.score * baseWidth
-      return bw - aw
-    })
-    .map((e): ImageMatch => ({ url: e.url, ...(e.unit === 'w' && e.score >= 16 ? { srcsetWidth: e.score } : {}) }))
-  const attrSrc = img.getAttribute('src') || ''
-  const src = img.currentSrc || attrSrc
-  const placeholder = !src || src.startsWith('data:')
-  const lazy = attrs(img, LAZY_SRC_ATTRS).map((url) => ({ url }))
-  const srcMatch = src ? [{ url: src }] : []
-  // If the declared src is a higher-quality variant of the winning srcset entry (e.g. unresized original), prefer it.
-  const normAttrSrc = attrSrc && !attrSrc.startsWith('data:') ? normalizeUrl(attrSrc, img.baseURI) : null
-  if (normAttrSrc && srcsetSorted.length) {
-    const top = srcsetSorted[0]!
-    const normTop = normalizeUrl(top.url, img.baseURI)
-    if (normTop && normTop !== normAttrSrc) {
-      const sameAsCurrent = normAttrSrc === normalizeUrl(img.currentSrc, img.baseURI)
-      const qSrc = toQuality(normAttrSrc, sameAsCurrent ? img.naturalWidth : 0, sameAsCurrent ? img.naturalHeight : 0)
-      const qTop = toQuality(normTop, 0, 0, top.srcsetWidth ?? 0)
-      if (qSrc.variant.key === qTop.variant.key && compareImageQuality(qSrc, qTop) > 0) {
-        srcsetSorted.unshift({ url: attrSrc })
-      }
+  const sets: [string, boolean][] = []
+  for (const el of [img, ...picture]) {
+    for (const value of attrs(el, ['srcset'])) sets.push([value, false])
+    for (const value of attrs(el, LAZY_SRCSET_ATTRS)) sets.push([value, true])
+  }
+  for (const [set, lazySet] of sets) {
+    for (const entry of parseSrcset(set)) {
+      // x descriptors are converted to an estimated width so quality ranking can compare them with w descriptors.
+      const width = entry.unit === 'w' ? entry.score : Math.round(entry.score * baseWidth)
+      own.push({
+        url: entry.url,
+        ...(width >= 16 ? { srcsetWidth: width } : {}),
+        priority: lazySet ? IMAGE_PRIORITY.lazy : IMAGE_PRIORITY.srcset,
+        ...(lazySet ? { force: true, upgraded: true } : {}),
+      })
     }
   }
-  return [
-    ...(link && IMAGE_EXT.test(pathOf(link)) ? [{ url: link, upgraded: true }] : []),
-    ...attrs(img, HIRES_ATTRS).map((url) => ({ url, upgraded: true })),
-    ...srcsetSorted,
-    ...(placeholder ? [...lazy, ...srcMatch] : [...srcMatch, ...lazy]),
-  ]
+
+  const attrSrc = img.getAttribute('src') || ''
+  if (img.currentSrc) own.push({ url: img.currentSrc, priority: IMAGE_PRIORITY.currentSrc })
+  if (attrSrc && attrSrc !== img.currentSrc) own.push({ url: attrSrc, priority: IMAGE_PRIORITY.src })
+
+  // data: placeholders are only a last resort; never let one beat a real URL or force an upgrade.
+  for (const m of own) {
+    if (isDataUrl(m.url)) {
+      m.priority = IMAGE_PRIORITY.data
+      m.force = false
+      m.upgraded = false
+    }
+  }
+  return { own, link }
+}
+
+/** The element's own best URL and its linked image's, each ranked on its own. */
+function ownAndLink(img: HTMLImageElement): { ownBest?: RankedMatch; linkBest?: RankedMatch } {
+  const { own, link } = imageCandidates(img)
+  return { ownBest: rankMatches(own, img.baseURI, img)[0], linkBest: link ? rankMatches([link], img.baseURI, img)[0] : undefined }
+}
+
+/** Normalize, dedupe and rank candidates: explicit replacements first, then quality, then source priority. */
+function rankMatches(matches: ImageMatch[], base: string, img: HTMLImageElement | null): RankedMatch[] {
+  const currentUrl = img ? normalizeUrl(img.currentSrc, base) : null
+  const attrUrl = img ? normalizeUrl(img.getAttribute('src'), base) : null
+  const merged = new Map<string, ImageMatch & { url: string }>()
+  for (const match of matches) {
+    const url = normalizeUrl(match.url, base)
+    if (!url) continue
+    const prev = merged.get(url)
+    if (!prev) {
+      merged.set(url, { ...match, url })
+      continue
+    }
+    prev.srcsetWidth = Math.max(prev.srcsetWidth ?? 0, match.srcsetWidth ?? 0)
+    prev.priority = Math.max(prev.priority ?? 0, match.priority ?? 0)
+    prev.force = prev.force || match.force
+    prev.upgraded = prev.upgraded || match.upgraded
+  }
+  return [...merged.values()]
+    .map((match) => {
+      const isCurrent = match.url === currentUrl || match.url === attrUrl
+      return {
+        ...match,
+        quality: toQuality(
+          match.url,
+          isCurrent && img ? img.naturalWidth : 0,
+          isCurrent && img ? img.naturalHeight : 0,
+          match.srcsetWidth ?? 0,
+        ),
+      }
+    })
+    .sort((a, b) =>
+      Number(b.force ?? false) - Number(a.force ?? false)
+      || compareImageQuality(b.quality, a.quality)
+      || (b.priority ?? 0) - (a.priority ?? 0)
+      || (b.url.startsWith('https://') ? 1 : 0) - (a.url.startsWith('https://') ? 1 : 0),
+    )
 }
 
 /** Tags that never carry meaningful CSS background images; skip before calling getComputedStyle(). */
@@ -111,13 +193,54 @@ const SKIP_BG_TAGS = new Set([
   'POLYGON', 'POLYLINE', 'ELLIPSE', 'STOP', 'LINEARGRADIENT', 'RADIALGRADIENT', 'CLIPPATH', 'MASK',
 ])
 
-const BG_URL_RE = /url\(\s*(['"]?)(.*?)\1\s*\)/
+interface BackgroundCandidate {
+  url: string
+  /** image-set descriptor, e.g. 2x / 2dppx; 0 when the URL has no descriptor. */
+  dpr: number
+}
 
-function backgroundUrl(el: Element): string | null {
+/** Every url() in a computed background value, with its optional image-set DPR descriptor. */
+function backgroundCandidates(value: string): BackgroundCandidate[] {
+  const out: BackgroundCandidate[] = []
+  const re = /url\(\s*(['"]?)(.*?)\1\s*\)(?:\s*(\d+(?:\.\d+)?)(?:x|dppx))?/gi
+  for (const match of value.matchAll(re)) {
+    const url = match[2]
+    if (url) out.push({ url, dpr: Number(match[3] ?? 0) || 0 })
+  }
+  return out
+}
+
+const bestBackground = (candidates: BackgroundCandidate[]): BackgroundCandidate | null =>
+  candidates.reduce<BackgroundCandidate | null>((best, candidate) => (!best || candidate.dpr > best.dpr ? candidate : best), null)
+
+/** Computed background of an element or one of its pseudo-elements. */
+function styleBackground(el: Element, pseudo?: '::before' | '::after'): BackgroundCandidate[] {
+  const bg = getComputedStyle(el, pseudo).backgroundImage
+  if (!bg || bg === 'none' || !bg.includes('url(')) return []
+  return backgroundCandidates(bg)
+}
+
+/** Lazy-background attributes such as data-bg / data-background-image. */
+function attrBackground(el: Element): BackgroundCandidate[] {
+  const out: BackgroundCandidate[] = []
+  for (const attr of BACKGROUND_ATTRS) {
+    const raw = el.getAttribute(attr)
+    if (!raw) continue
+    out.push(...backgroundCandidates(raw.includes('url(') ? raw : `url(${JSON.stringify(raw)})`))
+  }
+  return out
+}
+
+/** Best background image for an element (computed, then pseudo, then lazy attributes), or null. */
+function bestBackgroundUrl(el: Element): string | null {
   if (el === el.ownerDocument.documentElement || el === el.ownerDocument.body) return null
-  const bg = getComputedStyle(el).backgroundImage
-  if (!bg || bg === 'none' || !bg.includes('url(')) return null
-  return BG_URL_RE.exec(bg)?.[2] || null
+  const own = styleBackground(el)
+  if (own.length) return bestBackground(own)?.url ?? null
+  for (const pseudo of ['::before', '::after'] as const) {
+    const pseudoCandidates = styleBackground(el, pseudo)
+    if (pseudoCandidates.length) return bestBackground(pseudoCandidates)?.url ?? null
+  }
+  return bestBackground(attrBackground(el))?.url ?? null
 }
 
 const STREAM_MIME = /mpegurl|dash\+xml/i
@@ -158,21 +281,37 @@ function videoUrls(v: HTMLVideoElement): string[] {
   return [...(linked ? [linked] : []), ...mp4s, ...others]
 }
 
-function bestImageMatch(el: Element): ImageMatch | null {
+/**
+ * Best downloadable URL for one element. A linked image only replaces the element's own best URL when it
+ * is the same asset (same variant key); otherwise a thumbnail linking to a different image keeps its own URL.
+ */
+function bestImageMatch(el: Element): RankedMatch | null {
   if (el instanceof HTMLImageElement) {
-    for (const m of imageMatches(el)) {
-      const url = normalizeUrl(m.url, el.baseURI)
-      if (url) return { ...m, url }
+    const { ownBest, linkBest } = ownAndLink(el)
+    if (ownBest && !isDataUrl(ownBest.url)) {
+      if (linkBest && linkBest.quality.variant.key === ownBest.quality.variant.key && compareImageQuality(linkBest.quality, ownBest.quality) > 0) {
+        return linkBest
+      }
+      return ownBest
     }
-    return null
+    return linkBest ?? ownBest ?? null
+  }
+  if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'image') {
+    const url = normalizeUrl(el.getAttribute('src'), el.baseURI)
+    return url ? { url, quality: toQuality(url) } : null
+  }
+  if (el instanceof SVGElement && el.namespaceURI === SVG_NS && el.tagName.toLowerCase() === 'image') {
+    const url = normalizeUrl(svgHref(el), el.baseURI)
+    return url ? { url, quality: toQuality(url) } : null
   }
   if (el instanceof HTMLVideoElement) {
-    if (!isGifVideo(el)) return null
-    const url = videoUrls(el)[0]
-    return url ? { url } : null
+    // Looping/silent videos are the GIF replacement itself; other videos at least expose a poster image.
+    const url = isGifVideo(el) ? videoUrls(el)[0] : null
+    const fallback = url ?? normalizeUrl(el.getAttribute('poster'), el.baseURI)
+    return fallback ? { url: fallback, quality: toQuality(fallback) } : null
   }
-  const url = normalizeUrl(backgroundUrl(el), el.baseURI)
-  return url ? { url } : null
+  const url = normalizeUrl(bestBackgroundUrl(el), el.baseURI)
+  return url ? { url, quality: toQuality(url) } : null
 }
 
 /** Best downloadable image URL for an element (<img>, looping GIF <video>, or CSS background), or null. Shared with the overlay. */
@@ -184,27 +323,45 @@ function toQuality(url: string, actualWidth = 0, actualHeight = 0, srcsetWidth =
   return { url, variant: parseImageVariant(url), actualWidth, actualHeight, srcsetWidth }
 }
 
-function imageCandidatesFromRoots(roots: ParentNode[], doc: Document, minSize: number): Candidate[] {
-  const base = doc.baseURI
+/** Build a scan Candidate, preserving real pixel dimensions only when this URL is the rendered source. */
+function toCandidate(img: HTMLImageElement, match: RankedMatch, width: number, height: number): Candidate {
+  const current = normalizeUrl(img.currentSrc || img.getAttribute('src'), img.baseURI)
+  const sameAsSrc = !!current && current === match.url
+  const cand: Candidate = { url: match.url, kind: 'image' }
+  if (sameAsSrc) {
+    if (width) cand.width = width
+    if (height) cand.height = height
+    if (img.naturalWidth) cand.actualWidth = img.naturalWidth
+    if (img.naturalHeight) cand.actualHeight = img.naturalHeight
+  }
+  if (match.srcsetWidth) cand.srcsetWidth = match.srcsetWidth
+  return cand
+}
+
+function imageCandidatesFromRoots(roots: ParentNode[], minSize: number): Candidate[] {
   const out: Candidate[] = []
   for (const root of roots) {
     for (const img of root.querySelectorAll('img')) {
-      const match = bestImageMatch(img)
-      if (!match) continue
-      const w = img.naturalWidth || Number(img.getAttribute('width')) || 0
-      const h = img.naturalHeight || Number(img.getAttribute('height')) || 0
-      if (!match.upgraded && tooSmall(w, h, minSize)) continue
-      const current = normalizeUrl(img.currentSrc || img.getAttribute('src'), base)
-      const sameAsSrc = !!current && current === match.url
-      const cand: Candidate = { url: match.url, kind: 'image' }
-      if (sameAsSrc) {
-        if (w) cand.width = w
-        if (h) cand.height = h
-        if (img.naturalWidth) cand.actualWidth = img.naturalWidth
-        if (img.naturalHeight) cand.actualHeight = img.naturalHeight
+      const { ownBest, linkBest } = ownAndLink(img)
+      const width = img.naturalWidth || Number(img.getAttribute('width')) || 0
+      const height = img.naturalHeight || Number(img.getAttribute('height')) || 0
+      const linkAccepted = !!linkBest && (linkBest.upgraded || !tooSmall(width, height, minSize))
+      // Never surface a data: placeholder when a real linked image is available.
+      const ownUsable = !!ownBest && (ownBest.upgraded || !tooSmall(width, height, minSize)) && !(isDataUrl(ownBest.url) && linkAccepted)
+
+      if (ownBest && ownUsable && linkBest && linkAccepted) {
+        if (ownBest.quality.variant.key !== linkBest.quality.variant.key) {
+          // Two genuinely different assets: a thumbnail plus the image it links to. Both are resources.
+          out.push(toCandidate(img, ownBest, width, height), toCandidate(img, linkBest, width, height))
+          continue
+        }
+        // Same asset: keep only the higher-quality representation.
+        const chosen = compareImageQuality(linkBest.quality, ownBest.quality) > 0 ? linkBest : ownBest
+        out.push(toCandidate(img, chosen, width, height))
+        continue
       }
-      if (match.srcsetWidth) cand.srcsetWidth = match.srcsetWidth
-      out.push(cand)
+      if (ownBest && ownUsable) out.push(toCandidate(img, ownBest, width, height))
+      else if (linkBest && linkAccepted) out.push(toCandidate(img, linkBest, width, height))
     }
   }
   return out
@@ -236,7 +393,7 @@ export function bestPageImageUrl(el: Element): string | null {
   }
 
   const ctx = buildContext(doc, false)
-  for (const c of imageCandidatesFromRoots(ctx.roots, doc, 0)) {
+  for (const c of imageCandidatesFromRoots(ctx.roots, 0)) {
     consider(c.url, c.actualWidth ?? 0, c.actualHeight ?? 0, c.srcsetWidth ?? 0)
   }
   consider(normalizeUrl(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'), doc.baseURI))
@@ -249,7 +406,7 @@ export function bestPageImageUrl(el: Element): string | null {
   return best.url
 }
 
-const images: Detector = (ctx, minSize) => imageCandidatesFromRoots(ctx.roots, ctx.doc, minSize)
+const images: Detector = (ctx, minSize) => imageCandidatesFromRoots(ctx.roots, minSize)
 
 const videos: Detector = (ctx, minSize) => {
   const out: Candidate[] = []
@@ -280,19 +437,74 @@ const videos: Detector = (ctx, minSize) => {
 const backgrounds: Detector = (ctx, minSize) => {
   const base = ctx.doc.baseURI
   const out: Candidate[] = []
-  for (const el of ctx.elements) {
-    if (SKIP_BG_TAGS.has(el.tagName)) continue
-    const url = normalizeUrl(backgroundUrl(el), base)
-    if (!url) continue
+  for (let i = 0; i < ctx.elements.length; i++) {
+    const el = ctx.elements[i]!
+    if (SKIP_BG_TAGS.has(el.tagName) || el === ctx.doc.documentElement || el === ctx.doc.body) continue
     const r = el.getBoundingClientRect()
-    if (!tooSmall(r.width, r.height, minSize)) out.push({ url, kind: 'image' })
+    if (tooSmall(r.width, r.height, minSize)) continue
+    const add = (candidates: BackgroundCandidate[]) => {
+      const best = bestBackground(candidates)
+      const url = best && normalizeUrl(best.url, base)
+      if (url) out.push({ url, kind: 'image' })
+    }
+    add(styleBackground(el))
+    if (i < MAX_PSEUDO_ELEMENTS) {
+      add(styleBackground(el, '::before'))
+      add(styleBackground(el, '::after'))
+    }
+    add(attrBackground(el))
   }
   return out
 }
 
-const ogImage: Detector = ({ doc }) => {
-  const url = normalizeUrl(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'), doc.baseURI)
-  return url ? [{ url, kind: 'image' }] : []
+/** <input type=image>, SVG <image> and video posters; bestImageMatch knows each element type. */
+const elementImages: Detector = ({ roots }) => {
+  const out: Candidate[] = []
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('input[type=image i][src], image, video[poster]')) {
+      if (el instanceof HTMLVideoElement && isGifVideo(el)) continue // the videos detector owns these
+      const url = bestImageMatch(el)?.url
+      if (url) out.push({ url, kind: 'image' })
+    }
+  }
+  return out
+}
+
+const SOCIAL_IMAGE_META: [string, string][] = [
+  ['property', 'og:image'],
+  ['property', 'og:image:secure_url'],
+  ['name', 'twitter:image'],
+  ['name', 'twitter:image:src'],
+  ['itemprop', 'image'],
+]
+
+const socialImages: Detector = ({ doc }) => {
+  const out: Candidate[] = []
+  for (const [attr, value] of SOCIAL_IMAGE_META) {
+    for (const meta of doc.querySelectorAll(`meta[${attr}="${value}"]`)) {
+      const url = normalizeUrl(meta.getAttribute('content'), doc.baseURI)
+      if (url) out.push({ url, kind: 'image' })
+    }
+  }
+  for (const link of doc.querySelectorAll('link[rel~="image_src"]')) {
+    const url = normalizeUrl(link.getAttribute('href'), doc.baseURI)
+    if (url) out.push({ url, kind: 'image' })
+  }
+  return out
+}
+
+const preloadImages: Detector = ({ doc }) => {
+  const out: Candidate[] = []
+  for (const link of doc.querySelectorAll('link[rel~="preload"]')) {
+    if ((link.getAttribute('as') ?? '').toLowerCase() !== 'image') continue
+    const srcset = parseSrcset(link.getAttribute('imagesrcset') ?? '').sort((a, b) => b.score - a.score)
+    const sources = srcset.length ? [srcset[0]!.url] : [link.getAttribute('href') ?? '']
+    for (const raw of sources) {
+      const url = normalizeUrl(raw, doc.baseURI)
+      if (url) out.push({ url, kind: 'image' })
+    }
+  }
+  return out
 }
 
 const VIEWER_HOST = /(?:^|\.)(?:docs\.google\.com|drive\.google\.com|view\.officeapps\.live\.com|mozilla\.github\.io)$/i
@@ -321,20 +533,24 @@ export function unwrapViewer(url: string): string {
   return url
 }
 
+/** Common document MIME types used by links, embeds and alternate links. */
+const DOC_MIME = /^(?:application\/(?:pdf|x-pdf|msword|rtf|epub\+zip|vnd\.ms-(?:word|excel|powerpoint)|vnd\.openxmlformats-officedocument\.(?:wordprocessingml\.document|spreadsheetml\.sheet|presentationml\.presentation)|vnd\.oasis\.opendocument\.[a-z]+)|text\/(?:plain|csv|rtf))(?:;|$)/i
+
+const isDocMime = (type: string | null) => !!type && DOC_MIME.test(type.trim())
+
 const documents: Detector = (ctx) => {
   const { doc, roots } = ctx
   const out: Candidate[] = []
-  const add = (raw: string | null, forced = false) => {
+  const add = (raw: string | null, forced = false, allowQueryDoc = false) => {
     const abs = normalizeUrl(raw, doc.baseURI)
     const url = abs && normalizeUrl(unwrapViewer(abs), doc.baseURI)
     if (!url || url.startsWith('data:')) return
-    const path = pathOf(url)
-    if (DOC_EXT.test(path) || forced) out.push({ url, kind: 'document' })
+    if (DOC_EXT.test(pathOf(url)) || forced || (allowQueryDoc && DOC_IN_URL.test(url))) out.push({ url, kind: 'document' })
   }
   for (const root of roots) {
     for (const el of root.querySelectorAll('embed[src], object[data], iframe[src]')) {
       const raw = el.getAttribute('src') ?? el.getAttribute('data')
-      add(raw, /pdf/i.test(el.getAttribute('type') ?? ''))
+      add(raw, isDocMime(el.getAttribute('type')))
     }
     for (const a of root.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href')!
@@ -342,15 +558,24 @@ const documents: Detector = (ctx) => {
       if (!abs) continue
       if (IMAGE_EXT.test(pathOf(abs))) {
         if (!a.querySelector('img')) out.push({ url: abs, kind: 'image' })
-      } else add(href, a.hasAttribute('download'))
+      } else add(href, a.hasAttribute('download') || isDocMime(a.getAttribute('type')), true)
     }
+  }
+  // Standard publication metadata (arXiv, journal platforms, Digital Commons, etc.).
+  for (const meta of doc.querySelectorAll('meta[name]')) {
+    const name = meta.getAttribute('name')?.toLowerCase()
+    if (name === 'citation_pdf_url' || name === 'bepress_citation_pdf_url') add(meta.getAttribute('content'), true)
+  }
+  for (const link of doc.querySelectorAll('link[href]')) {
+    const rel = (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/)
+    if (rel.includes('alternate') && isDocMime(link.getAttribute('type'))) add(link.getAttribute('href'), true)
   }
   return out
 }
 
-const DETECTORS: Detector[] = [images, videos, backgrounds, ogImage, documents]
+const DETECTORS: Detector[] = [images, elementImages, videos, backgrounds, socialImages, preloadImages, documents]
 
-export function scan(doc: Document, minSize: number): ScanResult {
+export function scan(doc: Document, minSize: number, maxDataBytes = MAX_SCAN_DATA_BYTES): ScanResult {
   const page = { url: doc.URL, title: doc.title }
   const ctx = buildContext(doc)
   const byKey = new Map<string, { cand: Candidate; quality?: QualityCandidate }>()
@@ -392,8 +617,17 @@ export function scan(doc: Document, minSize: number): ScanResult {
   const stem = doc.title.trim() || 'download'
   const resources: Resource[] = []
   let idx = 0
+  let dataBytes = 0
+  let skippedData = false
   for (const { cand: c } of byKey.values()) {
     const name = filenameFromUrl(c.url, `${stem}-${++idx}`)
+    if (c.url.startsWith('data:')) {
+      if (dataBytes + c.url.length > maxDataBytes) {
+        skippedData = true
+        continue
+      }
+      dataBytes += c.url.length
+    }
     const r: Resource = {
       url: c.url,
       kind: c.kind,
@@ -404,5 +638,5 @@ export function scan(doc: Document, minSize: number): ScanResult {
     if (c.poster) r.poster = c.poster
     resources.push(r)
   }
-  return { page, resources }
+  return { page, resources, ...(skippedData ? { skippedData: true } : {}) }
 }

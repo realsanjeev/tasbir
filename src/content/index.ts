@@ -1,4 +1,4 @@
-import { getSettings, isMsg, type Sites } from '../shared/types'
+import { MAX_SCAN_DATA_BYTES, getSettings, isMsg, type ScanResult, type Sites } from '../shared/types'
 import { bestPageImageUrl, scan } from './detect'
 import { focusTarget, requestDownload, startOverlay, type Overlay } from './overlay'
 
@@ -9,14 +9,19 @@ function deepActiveElement(doc: Document): Element | null {
 }
 
 // Declared for all sites in the manifest, and re-injected by the popup/shortcut on pages opened before install; run once per page.
-const w = window as { __resourceSaver?: boolean }
+const w = window as { __resourceSaver?: boolean; __resourceSaverScan?: (minSize: number) => ScanResult }
+// The popup's chrome.scripting.executeScript call runs in this same isolated world, so it can call this per frame.
+// Iframes get a smaller inline-data budget so a page full of frames can't send N full budgets to the popup.
+w.__resourceSaverScan = (minSize) => scan(document, minSize, window === top ? MAX_SCAN_DATA_BYTES : MAX_SCAN_DATA_BYTES / 8)
 if (!w.__resourceSaver) {
   w.__resourceSaver = true
   let overlay: Overlay | null = null
 
   const sync = async () => {
     const [s, sites] = await Promise.all([getSettings(), chrome.storage.local.get('sites').then((r) => (r.sites ?? {}) as Sites)])
-    const enabled = s.overlay && sites[location.origin] !== false
+    // The per-site switch is keyed by the top page's origin, so it also covers that page's iframes.
+    const site = location.ancestorOrigins?.[location.ancestorOrigins.length - 1] ?? location.origin
+    const enabled = s.overlay && sites[site] !== false
     if (enabled && !overlay) overlay = startOverlay(s)
     else if (!enabled && overlay) {
       overlay.stop()
@@ -36,7 +41,8 @@ if (!w.__resourceSaver) {
         return
       case 'downloadFocused': {
         if (overlay?.download()) return respond(true)
-        const active = deepActiveElement(document)
+        // Every frame gets the shortcut; only the focused one may act on its focused element.
+        const active = document.hasFocus() ? deepActiveElement(document) : null
         const t = active && focusTarget(active, 1)
         if (t) void requestDownload(bestPageImageUrl(t.el) ?? t.url)
         respond(!!t)

@@ -1,6 +1,6 @@
 # Resource Saver
 
-A Chrome / Chromium (Manifest V3) extension that finds the images and public documents on the page you're viewing and downloads them, either from the popup (bulk, documents, history, errors) or with a small download button that appears when you hover an image.
+A Chrome / Chromium (Manifest V3) extension that finds the images and public documents on the page you're viewing and downloads them — from the popup, from a hover button, or from the right-click menu.
 
 ## Install (unpacked)
 
@@ -13,15 +13,23 @@ Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**,
 
 ## Use
 
-- **Popup** (toolbar icon): the **Images** and **Documents** tabs list what was detected, with a preview, type, dimensions, size (when the server allows it) and filename. Download one item directly, or bundle a selection / all items into a single `.zip` archive (so Chrome's "Ask where to save each file before downloading" only prompts once). **History** keeps the last 200 downloads and their errors. **Settings** covers the image button, minimum size, button position, ZIP bundling, and an optional subfolder (by default files go straight into your Downloads folder).
-- **In-page image button**: on for every site. Hover an image (default ≥100×100 rendered px) and click the button in its top-right corner (the corner is configurable). Turn it off for one site from the Images tab, or everywhere in Settings.
-- **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D** (changeable at `chrome://extensions/shortcuts`). This works on any site, even where the in-page button is turned off.
+- **Popup** (toolbar icon): the **Images** and **Documents** tabs list what was detected, with a preview, type, dimensions, size (when the server allows it) and filename. Search and sort by name, type, size or dimensions; copy a link or open a resource in a new tab. Download one item, a selection, or everything, optionally as one `.zip`. **History** keeps the last 200 downloads with text and “Failed only” filters, cancel/retry controls, and retry-all-failed.
+- **In-page image button**: on for every site, including iframes. Hover an image (default ≥100×100 rendered px) and click the button in its corner (configurable). Turn it off for one site from the Images tab, or everywhere in Settings.
+- **Right-click**: download the image under the pointer, download a linked image/document, or open the popup.
+- **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D**. **Alt+Shift+R** opens the popup. Both are changeable at `chrome://extensions/shortcuts`.
+- **Notifications**: one summary after a batch finishes (“X of Y saved, Z failed”), skipped while the popup is open. Disable it in Settings.
+
+The first install opens a short welcome page explaining the site access and the three save methods.
+
+## Settings
+
+Hover button on/off, minimum image size, button corner, simultaneous downloads (1–6), ZIP bundling, completion notifications, and an optional Downloads subfolder. Settings sync across Chrome profiles; per-site off entries and history stay local. Reset settings or clear the per-site off list from the same panel.
 
 ## Scripts
 
 | Command | What it does |
 |---|---|
-| `npm run build` | Two Vite builds: popup + service worker (ES modules), then the content script (one IIFE) |
+| `npm run build` | Two Vite builds: popup + welcome + offscreen + service worker (ES modules), then the content script (one IIFE) |
 | `npm run typecheck` | `tsc` (strict, `noUncheckedIndexedAccess`) |
 | `npm run lint` | oxlint, warnings fail |
 | `npm test` | Vitest + jsdom unit tests (`tests/`) |
@@ -33,38 +41,46 @@ Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**,
 ```
 src/shared/      types.ts (data model, message protocol, settings, error texts), url.ts (URL/filename/MIME/policy helpers), variants.ts (image variant canonicalization and quality ranking), zip.ts (zero-dependency STORE ZIP archive builder)
 src/content/     index.ts (entry), detect.ts (detector pipeline), overlay.ts (in-page button)
-src/background/  sw.ts (download queue, ZIP orchestration, filenames, MIME check, history, shortcut)
-src/offscreen/   offscreen.ts (offscreen document that fetches and packs bulk ZIP Blobs)
-src/popup/       App.tsx, HistoryPanel.tsx, ResourceRow.tsx, SettingsPanel.tsx, JobStatus.tsx, format.ts, hooks.ts, main.tsx, popup.css
+src/background/  sw.ts (download queue, ZIP orchestration, filenames, MIME check, history, shortcuts, context menus, badge, notifications)
+src/offscreen/   offscreen.ts (fetches and packs bulk ZIPs with byte/count caps, progress and cancel)
+src/popup/       App.tsx, HistoryPanel.tsx, ResourceRow.tsx, SettingsPanel.tsx, JobStatus.tsx, scan.ts (frame merge), format.ts, hooks.ts, main.tsx, popup.css
+src/welcome/     first-run page styles/script; welcome.html at the root
 ```
 
-- **Content script** (`content.js`): declared in the manifest for all sites (`<all_urls>`), and re-injected by the popup or shortcut into tabs opened before install. It runs once per page. `scan()` runs the detectors: `<img>`, `srcset`/`<picture>`, lazy attributes (`data-src`, `data-srcset`, `data-zoom-image`, …), linked full-size images, CSS backgrounds, `og:image`, PDFs in `embed`/`object`/`iframe`, document links by extension or `download` attribute, and viewer wrappers (pdf.js `?file=`, Google/Office viewers). Images are deduped across resized/re-encoded variants of the same asset, keeping only the highest-quality URL (while preserving original query/signature params for downloading); documents are deduped by normalized URL.
-- **Service worker**: one download pipeline shared by the popup and the in-page button. The queue (3 at a time) lives in `storage.session` and history (capped at 200) in `storage.local`, so nothing is lost when MV3 suspends the worker. Filenames come from Chrome's Content-Disposition parse, then the URL, then the page title, with an extension added from the MIME type. After a download completes, its MIME type is checked against what was expected; an HTML login or error page saved as "image.jpg" is deleted and reported. Errors map to a fixed set: `network`, `timeout`, `forbidden`, `expired` (403/404 on signed URLs), `not-found`, `server`, `wrong-type`, `unsupported-url`, `disk`, `cancelled`.
-- **Message protocol** (`shared/types.ts → Msg`): `scan`, `downloadFocused`, `getShortcut`, `clearHistory`, `download`, `jobUpdate`. Every receiver validates messages with `isMsg()`, and the worker re-checks policy on every request. Popup state comes from `chrome.storage.onChanged`, not from messages.
-- **In-page button**: a single `<resource-saver-overlay>` host with a **closed** shadow root and inline `!important` host styles, so page CSS can't hide or restyle it. Only the `<button>` takes pointer events. Hit-testing uses `elementsFromPoint` (piercing open shadow roots), so images under transparent overlays or inside Web Components are found, and page DOM is never modified. Positioning is event-driven (scroll, resize, `ResizeObserver`, `MutationObserver`, plus a 250 ms fallback check while visible), chaining `requestAnimationFrame` only while the target is actively moving. SPA navigations (`navigatesuccess`) reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
+- **Content script** (`content.js`): declared for all sites and all frames, and re-injected on demand into tabs opened before install. Each frame exposes a scan function; the popup merges the frame results. Detectors cover `<img>`, `srcset`/`<picture>`, lazy attributes (`data-src`, `data-srcset`, `data-lazy`, `data-echo`, …), linked full-size images, CSS backgrounds plus `::before`/`::after` and `image-set()`, lazy background attributes, `og:image`/`twitter:image`/preload links, image inputs, SVG `<image>`, video posters, PDFs in `embed`/`object`/`iframe`, document links by extension/type/`download`, and viewer wrappers (pdf.js `?file=`, Google/Office viewers). Images are deduped across resized/re-encoded variants, keeping the highest-quality URL; documents are deduped by normalized URL. Inline `data:` payloads are capped at 8 MiB per merged scan.
+- **Service worker**: one download pipeline shared by the popup, hover button and context menus. The queue (3 at a time by default, configurable 1–6) lives in `storage.session`; history (capped at 200) in `storage.local`. Filenames come from Content-Disposition, then the URL, then the page title, with a MIME-derived extension, Windows-safe names, and a path-length budget. Completion checks the MIME type and deletes HTML login/error pages saved under an image name. Errors map to: `network`, `timeout`, `forbidden`, `expired` (403/404 on signed URLs), `not-found`, `server`, `rate-limited`, `wrong-type`, `unsupported-url`, `too-large`, `disk`, `cancelled`, `unknown`.
+- **ZIPs**: capped at 500 files / 1 GiB, fetched with a per-file 5-minute timeout and serialized body reads under the byte budget, with progress and cancel. ZIP32 overflow is guarded. A ZIP that exceeds a cap fails with “Too large for ZIP — download individually”.
+- **Message protocol** (`shared/types.ts → Msg`): `scan`, `downloadFocused`, `getShortcut`, `clearHistory`, `download`, `downloadZip`, `cancel`, `cancelAll`, `jobUpdate`. Every receiver validates messages with `isMsg()`, and the worker re-checks policy on every request. Popup state comes from `chrome.storage.onChanged`.
+- **In-page button**: a single `<resource-saver-overlay>` host with a **closed** shadow root and inline `!important` styles, so page CSS can't hide or restyle it. Only the button takes pointer events. Hit-testing uses `elementsFromPoint` and pierces open shadow roots; page DOM is never modified. Positioning is event-driven (`scroll`, `resize`, `ResizeObserver`, `MutationObserver`, plus a 250 ms fallback check), with `rAF` only while the target moves. SPA navigations reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
 
 ## Permissions
 
 | Permission | Why |
 |---|---|
-| `activeTab` | Scan the current tab only when you open the popup or press the shortcut. No standing access to any site |
-| `scripting` | Inject the scanner into tabs that were open before install |
-| `downloads` | Download files, name them, track progress and errors, delete wrong-type files |
-| `storage` | Settings (sync), active queue (session), history and per-site off list (local) |
-| `offscreen` | Create a temporary offscreen document to pack bulk ZIP `Blob` URLs that stay valid even if the popup closes when Chrome's Save As dialog opens |
-| Host permission & content script on `<all_urls>` | The hover button runs on every page before you click anything, and bulk ZIP packing fetches cross-origin images without CORS blocks. Chrome shows "Read and change all your data on all websites" at install. Nothing is sent to any third-party server |
+| `activeTab` | Scan the current tab when you open the popup or press the shortcut |
+| `scripting` | Inject the scanner into tabs/frames that were open before install |
+| `downloads` | Download files, name them, track progress/errors, cancel them, delete wrong-type files |
+| `storage` | Settings (sync), queue (session), history and per-site off list (local) |
+| `offscreen` | Pack bulk ZIP `Blob` URLs that stay valid while Chrome's Save As dialog opens |
+| `contextMenus` | Right-click image/link/page items |
+| `notifications` | One batch-completion summary (can be turned off in Settings) |
+| Host permission & content script on `<all_urls>` | The hover button runs on every page before you click, including iframes; bulk ZIP packing fetches cross-origin images without CORS blocks. Chrome shows “Read and change all your data on all websites” at install. Nothing is sent to any third-party server |
 
-There are no `tabs`, `cookies` or `webRequest` permissions, and no remote code.
+There are no `tabs`, `cookies` or `webRequest` permissions, and no remote code. UI text is English-only for now; the code is structured so `_locales` can be added later.
 
 ## Restriction policy
 
 Resource Saver downloads only what the page publicly links or embeds, at the URLs the page itself declares. It does not bypass logins, paywalls, DRM, expiring links or other access controls.
 
-
 ## Known limits
 
-- `blob:` URLs (in-page generated media and blob-backed PDF viewers), `<canvas>`, inline `<svg>`, and cross-origin iframes can't be downloaded directly and are skipped.
-- Hotlink-protected images may fail with "Access denied (403)", because extension downloads send no page referrer.
-- File size before download needs the server to allow CORS; otherwise it appears after the download.
-- HTTP 410 shows as "Server error": Chrome reports it the same as other server failures.
+- `blob:` URLs (in-page generated media and blob-backed PDF viewers), `<canvas>`, inline `<svg>`, closed shadow roots, and HLS/DASH streams can't be downloaded directly and are skipped.
+- Hotlink-protected images may fail with “Access denied (403)”, because extension downloads send no page referrer.
+- File size before download needs the server to allow CORS; the popup probes only the first 40 resources.
+- HTTP 410 shows as “Server error”: Chrome reports it the same as other server failures.
 - A wrong-type response is fully downloaded before it's deleted.
+- The queue lives in `storage.session`; queued (not yet started) items are lost on a full browser restart.
+- Pause/resume is not implemented; cancel and retry-all are.
+- The link context menu only downloads recognizable image/document URLs; other links are no-ops.
+- A ZIP over 500 files / 1 GiB fails as “too large”; download those individually.
+- The in-page button also appears inside third-party iframes, which is useful for embedded galleries but may show on some embeds.

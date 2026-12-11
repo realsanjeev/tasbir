@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import type { Job, Msg } from '../shared/types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ERROR_TEXT, type Job, type Msg } from '../shared/types'
 import { hostOf } from './format'
 import { JobStatus } from './JobStatus'
 import { Thumb } from './ResourceRow'
+
+const without = (set: Set<string>, keys: string[]) => new Set([...set].filter((k) => !keys.includes(k)))
 
 export function HistoryPanel({
   jobs,
@@ -21,12 +23,18 @@ export function HistoryPanel({
 }) {
   const [confirmClear, setConfirmClear] = useState(false)
   const [retryingUrls, setRetryingUrls] = useState<Set<string>>(new Set())
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set())
   const [showError, setShowError] = useState<Record<string, string>>({})
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [failedOnly, setFailedOnly] = useState(false)
   const clearBtnRef = useRef<HTMLButtonElement>(null)
   const cancelClearRef = useRef<HTMLButtonElement>(null)
 
-  // Optimistic retry markers only bridge the gap until the queue updates; inFlightUrls takes over from there.
-  useEffect(() => setRetryingUrls(new Set()), [jobs, history])
+  // Optimistic retry/cancel markers only bridge the gap until the queue updates; storage takes over from there.
+  useEffect(() => {
+    setRetryingUrls(new Set())
+    setCancellingIds(new Set())
+  }, [jobs, history])
 
   // Move focus cleanly when opening or cancelling the destructive clear confirmation.
   const wasConfirmClear = useRef(false)
@@ -35,6 +43,48 @@ export function HistoryPanel({
     else if (wasConfirmClear.current) clearBtnRef.current?.focus()
     wasConfirmClear.current = confirmClear
   }, [confirmClear])
+
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase()
+    return history.filter((j) => {
+      if (failedOnly && j.state !== 'failed') return false
+      if (!q) return true
+      const haystack = `${j.filename} ${hostOf(j.pageUrl)} ${j.error ? ERROR_TEXT[j.error] : ''}`.toLowerCase()
+      return haystack.includes(q)
+    })
+  }, [history, historyQuery, failedOnly])
+  const historyFiltered = historyQuery.trim() !== '' || failedOnly
+
+  const retryTargets = useMemo(() => {
+    const seen = new Set<string>()
+    const targets: Job[] = []
+    for (const j of history) {
+      if (j.state !== 'failed' || !j.url || j.url.endsWith(',omitted')) continue
+      if (inFlightUrls.has(j.url) || retryingUrls.has(j.url) || seen.has(j.url)) continue
+      seen.add(j.url)
+      targets.push(j)
+    }
+    return targets
+  }, [history, inFlightUrls, retryingUrls])
+
+  const retryAll = () => {
+    if (!retryTargets.length) return
+    const urls = retryTargets.map((j) => j.url)
+    setRetryingUrls((prev) => new Set([...prev, ...urls]))
+    const msg: Msg = {
+      type: 'download',
+      origin: 'popup',
+      items: retryTargets.map(({ url, kind, filename, pageUrl }) => ({ url, kind, filename, pageUrl })),
+    }
+    void chrome.runtime.sendMessage(msg).catch(() => false).then((ok) => {
+      if (ok === true) {
+        onAnnounce(`Retrying ${retryTargets.length} failed downloads.`)
+        return
+      }
+      setRetryingUrls((prev) => without(prev, urls))
+      onAnnounce('Couldn’t retry failed downloads.')
+    })
+  }
 
   const retryJob = (j: Job) => {
     if (inFlightUrls.has(j.url) || retryingUrls.has(j.url)) return
@@ -45,15 +95,32 @@ export function HistoryPanel({
       items: [{ url: j.url, kind: j.kind, filename: j.filename, pageUrl: j.pageUrl }],
     }
     const failRetry = () => {
-      setRetryingUrls((prev) => {
-        const next = new Set(prev)
-        next.delete(j.url)
-        return next
-      })
+      setRetryingUrls((prev) => without(prev, [j.url]))
       onAnnounce(`Couldn’t retry ${j.filename}.`)
     }
     void chrome.runtime.sendMessage(msg).catch(() => false).then((ok) => ok === true || failRetry())
     onAnnounce(`Retrying download for ${j.filename}.`)
+  }
+
+  const cancelAll = () => {
+    if (!jobs.length) return
+    const ids = jobs.map((j) => j.id)
+    setCancellingIds((prev) => new Set([...prev, ...ids]))
+    void chrome.runtime.sendMessage({ type: 'cancelAll' } satisfies Msg).catch(() => false).then((ok) => {
+      if (ok === true) return
+      setCancellingIds(new Set())
+      onAnnounce('Couldn’t cancel downloads.')
+    })
+  }
+
+  const cancelJob = (j: Job) => {
+    if (cancellingIds.has(j.id)) return
+    setCancellingIds((s) => new Set(s).add(j.id))
+    void chrome.runtime.sendMessage({ type: 'cancel', id: j.id } satisfies Msg).catch(() => false).then((ok) => {
+      if (ok === true) return
+      setCancellingIds((prev) => without(prev, [j.id]))
+      onAnnounce(`Couldn’t cancel ${j.filename}.`)
+    })
   }
 
   const showFile = async (j: Job) => {
@@ -87,7 +154,16 @@ export function HistoryPanel({
     <>
       {jobs.length > 0 && (
         <>
-          <div className="section-label">In progress ({jobs.length})</div>
+          <div className="bulk">
+            <span className="muted">In progress ({jobs.length})</span>
+            {jobs.length > 1 && (
+              <div className="bulk-actions">
+                <button type="button" className="ghost" disabled={cancellingIds.size > 0} onClick={cancelAll}>
+                  Cancel all
+                </button>
+              </div>
+            )}
+          </div>
           <ul className="list list-active">
             {jobs.map((j) => {
               const p = j.downloadId !== undefined ? progress[j.downloadId] : undefined
@@ -99,6 +175,18 @@ export function HistoryPanel({
                     <div className="name" title={j.url}>{j.filename}</div>
                     {host && <div className="sub">{host}</div>}
                     <JobStatus job={j} progress={p} />
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={cancellingIds.has(j.id)}
+                      aria-busy={cancellingIds.has(j.id)}
+                      aria-label={`Cancel ${j.filename}`}
+                      onClick={() => cancelJob(j)}
+                    >
+                      {cancellingIds.has(j.id) ? 'Cancelling…' : 'Cancel'}
+                    </button>
                   </div>
                 </li>
               )
@@ -116,6 +204,7 @@ export function HistoryPanel({
         >
           <span className="muted">
             {history.length} recent {history.length === 1 ? 'download' : 'downloads'}
+            {historyFiltered && <span className="filter-count"> ({filteredHistory.length} shown)</span>}
           </span>
           <div className="bulk-actions">
             {confirmClear ? (
@@ -123,22 +212,46 @@ export function HistoryPanel({
                 <button type="button" className="danger" onClick={clearHistory}>
                   Confirm clear
                 </button>
-                <button ref={cancelClearRef} type="button" className="ghost" onClick={() => setConfirmClear(false)}>
+                <button ref={cancelClearRef} type="button" className="ghost" aria-label="Cancel clearing history" onClick={() => setConfirmClear(false)}>
                   Cancel
                 </button>
               </>
             ) : (
-              <button ref={clearBtnRef} type="button" className="ghost" onClick={() => setConfirmClear(true)}>
-                Clear history
-              </button>
+              <>
+                {retryTargets.length > 0 && (
+                  <button type="button" className="ghost" onClick={retryAll}>
+                    Retry all failed{retryTargets.length > 1 ? ` (${retryTargets.length})` : ''}
+                  </button>
+                )}
+                <button ref={clearBtnRef} type="button" className="ghost" onClick={() => setConfirmClear(true)}>
+                  Clear history
+                </button>
+              </>
             )}
           </div>
         </div>
       )}
 
+      {history.length > 3 && (
+        <div className="filter-bar">
+          <input
+            type="search"
+            className="filter-input"
+            value={historyQuery}
+            onChange={(e) => setHistoryQuery(e.target.value)}
+            placeholder="Filter history by file, site or error…"
+            aria-label="Filter history"
+          />
+          <button type="button" className="chip" aria-pressed={failedOnly} onClick={() => setFailedOnly((v) => !v)}>
+            Failed only
+          </button>
+        </div>
+      )}
+
       {history.length ? (
+        filteredHistory.length ? (
         <ul className="list">
-          {history.map((j) => {
+          {filteredHistory.map((j) => {
             const host = hostOf(j.pageUrl)
             const sub = [new Date(j.time).toLocaleString(), host].filter(Boolean).join(' · ')
             const retrying = inFlightUrls.has(j.url) || retryingUrls.has(j.url)
@@ -180,6 +293,9 @@ export function HistoryPanel({
             )
           })}
         </ul>
+        ) : (
+          <p className="empty">No matching downloads.</p>
+        )
       ) : jobs.length === 0 ? (
         <p className="empty">No downloads yet.</p>
       ) : null}

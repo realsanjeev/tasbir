@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MAX_RESOURCES, MAX_URL_LENGTH, isMsg } from '../src/shared/types'
 import {
   archiveFilename, ensureExt, filenameFromUrl, isSignedUrl, mapHttpStatus, mapInterrupt, mimeMatches, normalizeUrl,
-  parseContentDisposition, parseSrcset, policyError, sanitizeFilename,
+  parseContentDisposition, parseSrcset, pickFilename, policyError, sanitizeFilename, sanitizeFolder,
 } from '../src/shared/url'
 import { compareImageQuality, parseImageVariant } from '../src/shared/variants'
 
@@ -65,6 +65,25 @@ describe('filenames', () => {
     expect(sanitizeFilename('x'.repeat(300))).toHaveLength(150)
     expect(sanitizeFilename(`${'a'.repeat(149)}.png`)).toBe('a'.repeat(149))
   })
+  it('protects Windows device names and keeps paths within the download budget', () => {
+    expect(sanitizeFilename('CON')).toBe('CON_')
+    expect(sanitizeFilename('con.txt')).toBe('con_.txt')
+    expect(sanitizeFilename('LPT9.pdf')).toBe('LPT9_.pdf')
+    expect(sanitizeFilename('aux')).toBe('aux_')
+    expect(sanitizeFilename('COM0.txt')).toBe('COM0.txt')
+    expect(sanitizeFolder('CON/PRN/ok')).toBe('CON_/PRN_/ok')
+    // Cutting to the length cap must not leave a trailing dot/space or half an emoji.
+    const a150 = 'a'.repeat(150)
+    expect(sanitizeFolder(`${a150}/bbbbbbb. cc`)).toBe(`${a150}/bbbbbbb`)
+    expect(sanitizeFolder(`${a150}/bbbbbbbb😀x`)).toBe(`${a150}/bbbbbbbb`)
+    expect(sanitizeFilename(`${'a'.repeat(149)}😀`)).toBe('a'.repeat(149))
+
+    const longName = `${'a'.repeat(300)}.jpg`
+    const out = pickFilename(longName, 'fallback', 'image/jpeg', 'A/'.repeat(40))
+    expect(out.length).toBeLessThanOrEqual(200)
+    expect(out.endsWith('.jpg')).toBe(true)
+    expect(pickFilename('CON', 'fallback', 'text/plain')).toBe('CON_.txt')
+  })
   it('adds an extension from MIME only when missing', () => {
     expect(ensureExt('photo', 'image/jpeg')).toBe('photo.jpg')
     expect(ensureExt('photo', 'image/svg+xml; charset=utf-8')).toBe('photo.svg')
@@ -113,6 +132,7 @@ describe('policy and errors', () => {
     expect(mapHttpStatus(404, 'https://a/x')).toBe('not-found')
     expect(mapHttpStatus(410, 'https://a/x')).toBe('not-found')
     expect(mapHttpStatus(502, 'https://a/x')).toBe('server')
+    expect(mapHttpStatus(429, 'https://a/x')).toBe('rate-limited')
     expect(parseContentDisposition('attachment; filename="Quarterly Export.pdf"')).toBe('Quarterly Export.pdf')
     expect(parseContentDisposition("attachment; filename*=UTF-8''My%20Report.pdf")).toBe('My Report.pdf')
     expect(archiveFilename('My Gallery: 2026', 'https://example.com/')).toBe('My Gallery_ 2026.zip')

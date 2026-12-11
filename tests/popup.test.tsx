@@ -3,17 +3,20 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../src/popup/App'
 import { fileType, formatBytes } from '../src/popup/format'
-import type { ScanResult } from '../src/shared/types'
+import { DEFAULT_SETTINGS, type ScanResult } from '../src/shared/types'
 import { flush, installChrome, type ChromeMock } from './chrome'
 
 let c: ChromeMock
 let root: Root
 let el: HTMLDivElement
 
-async function renderWith(result: ScanResult) {
+async function renderWith(result: ScanResult, frames?: { frameId: number; result: ScanResult }[]) {
   c = installChrome()
   c.tabs.query.mockResolvedValue([{ id: 5 }] as never)
   c.tabs.sendMessage.mockResolvedValue(result as never)
+  if (frames) {
+    c.scripting.executeScript.mockImplementation((async (opts: unknown) => ('func' in (opts as object) ? frames : [])) as never)
+  }
   vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('cors'))))
   el = document.createElement('div')
   document.body.append(el)
@@ -47,13 +50,145 @@ describe('popup', () => {
     expect(el.textContent).toContain('Images (2)')
     expect(el.textContent).toContain('Documents (1)')
     expect(el.textContent).toContain('JPG · 800×600')
-    expect(c.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 5 }, files: ['content.js'] })
+    expect(c.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 5, allFrames: true }, files: ['content.js'] })
 
     await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Download a.jpg"]')!.click())
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'download', origin: 'popup',
       items: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', pageUrl: page.url }],
     })
+  })
+
+  it('merges scans from iframes', async () => {
+    await renderWith({ page, resources: [] }, [
+      {
+        frameId: 0,
+        result: { page, resources: [{ url: 'https://example.com/top.jpg', kind: 'image', filename: 'top.jpg' }] },
+      },
+      {
+        frameId: 1,
+        result: {
+          page: { url: 'https://example.com/frame', title: 'Frame' },
+          resources: [
+            { url: 'https://example.com/frame.jpg', kind: 'image', filename: 'frame.jpg' },
+            { url: 'https://example.com/frame.pdf', kind: 'document', filename: 'frame.pdf' },
+          ],
+        },
+      },
+    ])
+    expect(el.textContent).toContain('Images (2)')
+    expect(el.textContent).toContain('Documents (1)')
+    expect(el.textContent).toContain('frame.jpg')
+    await act(async () => el.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click())
+    expect(el.textContent).toContain('frame.pdf')
+  })
+
+  it('renders large image lists incrementally', async () => {
+    const resources = Array.from({ length: 2000 }, (_, i) => ({
+      url: `https://example.com/p${i}.jpg`, kind: 'image' as const, filename: `p${String(i).padStart(4, '0')}.jpg`,
+      width: 400, height: 300,
+    }))
+    await renderWith({ page, resources })
+    const rows = () => el.querySelectorAll('ul.list > li.row')
+    expect(rows()).toHaveLength(100)
+    const firstMore = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('remaining'))!
+    expect(firstMore.textContent).toContain('1900 remaining')
+
+    await act(async () => firstMore.click())
+    expect(rows()).toHaveLength(200)
+    const secondMore = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('remaining'))!
+    expect(secondMore.textContent).toContain('1800 remaining')
+
+    await act(async () => secondMore.click())
+    expect(rows()).toHaveLength(300)
+    expect(rows().length).toBeLessThan(2000)
+  })
+
+  it('warns when inline data images were skipped', async () => {
+    await renderWith({ page, resources: [], skippedData: true })
+    expect(el.textContent).toContain('Some inline data images were skipped')
+  })
+
+  it('filters images by text and sorts them by name', async () => {
+    await renderWith({
+      page,
+      resources: [
+        { url: 'https://example.com/b.png', kind: 'image', filename: 'b.png', width: 400, height: 300 },
+        { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 400, height: 300 },
+        { url: 'https://example.com/c.png', kind: 'image', filename: 'c.png', width: 400, height: 300 },
+      ],
+    })
+    const names = () => [...el.querySelectorAll('.list .row .name')].map((n) => n.textContent)
+    expect(names()).toEqual(['b.png', 'a.jpg', 'c.png'])
+
+    const sort = el.querySelector<HTMLSelectElement>('.sort-select')!
+    await act(async () => {
+      sort.value = 'name'
+      sort.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(names()).toEqual(['a.jpg', 'b.png', 'c.png'])
+
+    const search = el.querySelector<HTMLInputElement>('input[aria-label="Filter images"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(search, 'png')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(names()).toEqual(['b.png', 'c.png'])
+    expect(el.textContent).toContain('(2 of 3)')
+  })
+
+  it('copies links and opens a resource in a new tab', async () => {
+    await renderWith({
+      page,
+      resources: [{ url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 400, height: 300 }],
+    })
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Copy link to a.jpg"]')!.click())
+    expect(writeText).toHaveBeenCalledWith('https://example.com/a.jpg')
+    await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Open a.jpg in a new tab"]')!.click())
+    expect(c.tabs.create).toHaveBeenCalledWith({ url: 'https://example.com/a.jpg' })
+    delete (navigator as { clipboard?: unknown }).clipboard
+  })
+
+  it('filters history by text and failed state', async () => {
+    await renderWith({ page, resources: [] })
+    const entry = (id: string, filename: string, state: 'done' | 'failed', error?: string) => ({
+      id, url: `https://example.com/${filename}`, kind: 'document', filename,
+      pageUrl: page.url, origin: 'popup', state, time: Date.now(), ...(error ? { error } : {}),
+    })
+    await act(async () => {
+      await c.storage.local.set({
+        history: [
+          entry('h1', 'annual.pdf', 'done'),
+          entry('h2', 'budget.xlsx', 'failed', 'network'),
+          entry('h3', 'notes.txt', 'done'),
+          entry('h4', 'broken.pdf', 'failed', 'forbidden'),
+        ],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    const search = el.querySelector<HTMLInputElement>('input[aria-label="Filter history"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(search, 'annual')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(el.textContent).toContain('annual.pdf')
+    expect(el.textContent).not.toContain('budget.xlsx')
+
+    await act(async () => {
+      setter.call(search, '')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const failedChip = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Failed only')!
+    await act(async () => failedChip.click())
+    expect(failedChip.getAttribute('aria-pressed')).toBe('true')
+    expect(el.textContent).toContain('budget.xlsx')
+    expect(el.textContent).toContain('broken.pdf')
+    expect(el.textContent).not.toContain('annual.pdf')
   })
 
   it('explains pages that cannot be scanned and clears stale results', async () => {
@@ -265,8 +400,200 @@ describe('popup', () => {
 
     const clearBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Clear history')!
     await act(async () => clearBtn.click())
-    const cancelBtn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')!
+    const cancelBtn = [...el.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Cancel clearing history')!
     expect(document.activeElement).toBe(cancelBtn)
+  })
+
+  it('filters in-flight items out of a bulk ZIP', async () => {
+    await renderWith({
+      page,
+      resources: [
+        { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg' },
+        { url: 'https://example.com/b.jpg', kind: 'image', filename: 'b.jpg' },
+        { url: 'https://example.com/c.jpg', kind: 'image', filename: 'c.jpg' },
+      ],
+    })
+    await act(async () => {
+      await c.storage.session.set({
+        jobs: [{
+          id: 'j1', url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg',
+          pageUrl: page.url, origin: 'popup', state: 'downloading', time: Date.now(),
+        }],
+      })
+      await flush()
+    })
+    c.runtime.sendMessage.mockClear()
+    const zip = el.querySelector<HTMLButtonElement>('.bulk button.primary')!
+    await act(async () => zip.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'downloadZip',
+      items: [
+        expect.objectContaining({ url: 'https://example.com/b.jpg' }),
+        expect.objectContaining({ url: 'https://example.com/c.jpg' }),
+      ],
+    }))
+  })
+
+  it('refuses a ZIP selection above the file cap', async () => {
+    const resources = Array.from({ length: 501 }, (_, i) => ({
+      url: `https://example.com/${i}.jpg`, kind: 'image' as const, filename: `${i}.jpg`,
+    }))
+    await renderWith({ page, resources })
+    c.runtime.sendMessage.mockClear()
+    const zip = el.querySelector<HTMLButtonElement>('.bulk button.primary')!
+    await act(async () => zip.click())
+    expect(c.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'downloadZip' }))
+    expect(el.textContent).toContain('Too many items for one ZIP (max 500)')
+  })
+
+  it('shows ZIP packing progress and cancels an in-progress job', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => {
+      await c.storage.session.set({
+        jobs: [{
+          id: 'zip1', url: 'zip:pack', kind: 'document', filename: 'Album.zip',
+          pageUrl: page.url, origin: 'popup', state: 'downloading', time: Date.now(),
+          zipProgress: { done: 2, total: 5 },
+        }],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    expect(el.textContent).toContain('Packing ZIP… 2/5')
+    const progress = el.querySelector<HTMLProgressElement>('progress[aria-label="ZIP packing progress"]')!
+    expect(progress.value).toBe(2)
+    expect(progress.max).toBe(5)
+
+    c.runtime.sendMessage.mockClear()
+    const cancel = el.querySelector<HTMLButtonElement>('[aria-label="Cancel Album.zip"]')!
+    await act(async () => cancel.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ type: 'cancel', id: 'zip1' })
+  })
+
+  it('retries all failed history entries in one message', async () => {
+    await renderWith({ page, resources: [] })
+    const failed = (id: string, filename: string) => ({
+      id, url: `https://example.com/${filename}`, kind: 'image', filename,
+      pageUrl: page.url, origin: 'popup', state: 'failed', error: 'network', time: Date.now(),
+    })
+    await act(async () => {
+      await c.storage.local.set({
+        history: [
+          failed('f1', 'f1.jpg'),
+          failed('f2', 'f2.jpg'),
+          { ...failed('zip', 'Old.zip'), kind: 'document', url: '' },
+        ],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    c.runtime.sendMessage.mockClear()
+    const retryAll = [...el.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent?.startsWith('Retry all failed'))!
+    await act(async () => retryAll.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'download',
+      origin: 'popup',
+      items: [
+        { url: 'https://example.com/f1.jpg', kind: 'image', filename: 'f1.jpg', pageUrl: page.url },
+        { url: 'https://example.com/f2.jpg', kind: 'image', filename: 'f2.jpg', pageUrl: page.url },
+      ],
+    }))
+  })
+
+  it('cancels all in-progress jobs in one message', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => {
+      await c.storage.session.set({
+        jobs: [
+          {
+            id: 'a', url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg',
+            pageUrl: page.url, origin: 'popup', state: 'downloading', time: Date.now(),
+          },
+          {
+            id: 'b', url: 'https://example.com/b.jpg', kind: 'image', filename: 'b.jpg',
+            pageUrl: page.url, origin: 'popup', state: 'queued', time: Date.now(),
+          },
+        ],
+      })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-history')!.click())
+    c.runtime.sendMessage.mockClear()
+    const cancelAll = [...el.querySelectorAll<HTMLButtonElement>('button')]
+      .find((b) => b.textContent === 'Cancel all')!
+    await act(async () => cancelAll.click())
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ type: 'cancelAll' })
+  })
+
+  it('saves the batch-notification preference', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    const label = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Notify when a batch finishes'))!
+    const checkbox = label.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.checked).toBe(true)
+    await act(async () => {
+      checkbox.click()
+      await flush()
+    })
+    expect((await c.storage.sync.get('settings')).settings).toMatchObject({ notify: false })
+  })
+
+  it('saves the simultaneous-download limit', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    const label = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Simultaneous downloads'))!
+    const select = label.querySelector<HTMLSelectElement>('select')!
+    await act(async () => {
+      select.value = '5'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+    })
+    expect((await c.storage.sync.get('settings')).settings).toMatchObject({ concurrency: 5 })
+  })
+
+  it('resets settings after confirmation and clears the per-site off list', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => {
+      await c.storage.sync.set({ settings: { minSize: 500, concurrency: 1, notify: false } })
+      await c.storage.local.set({ sites: { 'https://example.com': false } })
+      await flush()
+    })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+
+    const reset = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Reset settings')!
+    await act(async () => reset.click())
+    const confirm = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Confirm reset')!
+    await act(async () => {
+      confirm.click()
+      await flush()
+    })
+    expect((await c.storage.sync.get('settings')).settings).toEqual(DEFAULT_SETTINGS)
+
+    const clear = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Turn image button on for all sites')!
+    await act(async () => {
+      clear.click()
+      await flush()
+    })
+    expect((await c.storage.local.get('sites')).sites).toEqual({})
+  })
+
+  it('saves folder and minimum size after a short pause', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    const minSize = el.querySelector<HTMLInputElement>('input[type="number"]')!
+    const folder = el.querySelector<HTMLInputElement>('input[type="text"]')!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(minSize, '450')
+      minSize.dispatchEvent(new Event('input', { bubbles: true }))
+      setter.call(folder, 'Debounced Pics')
+      folder.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700))
+    })
+    expect((await c.storage.sync.get('settings')).settings).toMatchObject({ minSize: 450, folder: 'Debounced Pics' })
   })
 
   it('retains invalid minSize error on blur with a Reset control and previews sanitized subfolder', async () => {
@@ -314,8 +641,9 @@ describe('popup', () => {
     expect(siteCheckbox.disabled).toBe(true)
     expect(siteCheckbox.checked).toBe(false)
 
-    // Images tab uses 1-click size & format chips instead of a text box.
-    expect(el.querySelector('input[type="search"]')).toBeNull()
+    // Images tab now has its own search plus the 1-click size/format chips.
+    const imageSearch = el.querySelector<HTMLInputElement>('input[type="search"]')!
+    expect(imageSearch.getAttribute('aria-label')).toBe('Filter images')
     const hideSmallBtn = [...el.querySelectorAll<HTMLButtonElement>('.chip')].find((b) => b.textContent?.includes('Hide small'))!
     await act(async () => hideSmallBtn.click())
     expect(hideSmallBtn.getAttribute('aria-pressed')).toBe('true')

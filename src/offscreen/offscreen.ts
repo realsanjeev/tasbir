@@ -1,25 +1,72 @@
-import type { DownloadError, DownloadRequest, OffscreenMsg, OffscreenZipResult } from '../shared/types'
+import {
+  MAX_ZIP_BYTES,
+  type DownloadError,
+  type DownloadRequest,
+  type OffscreenMsg,
+  type OffscreenZipResult,
+  type ZipProgressMsg,
+} from '../shared/types'
 import { filenameFromUrl, mapHttpStatus, mimeMatches, parseContentDisposition, pickFilename, policyError } from '../shared/url'
-import { buildZip, uniquifyZipName, type ZipEntry } from '../shared/zip'
+import { buildZip, uniquifyZipName, ZIP_TOO_LARGE, type ZipEntry } from '../shared/zip'
 
 const FETCH_CONCURRENCY = 6
-const FETCH_TIMEOUT_MS = 30_000
+const FETCH_TIMEOUT_MS = 5 * 60_000
+const TOO_LARGE = new Error('too-large')
 
 const activeBlobs = new Set<string>()
+const packAborts = new Map<string, AbortController>()
 let inFlight = 0
 
+export interface PackZipOptions {
+  id?: string
+  maxBytes?: number
+  onProgress?: (done: number, total: number) => void
+}
+
+interface PackContext {
+  signal: AbortSignal
+  maxBytes: number
+  /** Bytes read so far across all workers; checked per chunk, so the cap holds without serializing reads. */
+  bytes: number
+}
+
 type ItemOutcome =
-  | { ok: true; name: string; data: Uint8Array<ArrayBuffer> }
+  | { ok: true; name: string; data: Uint8Array<ArrayBuffer>[] }
   | { ok: false; item: DownloadRequest; error: DownloadError }
 
-async function fetchOne(item: DownloadRequest): Promise<ItemOutcome> {
+/** Read a response body against the shared archive budget; never buffers past the cap. */
+async function readBody(res: Response, ctx: PackContext): Promise<Uint8Array<ArrayBuffer>[]> {
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  const take = (chunk: Uint8Array<ArrayBuffer>) => {
+    size += chunk.byteLength
+    ctx.bytes += chunk.byteLength
+    if (ctx.bytes > ctx.maxBytes) throw TOO_LARGE
+    chunks.push(chunk)
+  }
+  const reader = res.body?.getReader()
+  try {
+    if (!reader) take(new Uint8Array(await res.arrayBuffer()))
+    else {
+      for (let r = await reader.read(); !r.done; r = await reader.read()) take(r.value as Uint8Array<ArrayBuffer>)
+    }
+  } catch (e) {
+    ctx.bytes -= size // a failed item frees its share of the budget
+    await reader?.cancel().catch(() => {})
+    throw e
+  }
+  return chunks // buildZip takes chunks directly: no joined copy of each file
+}
+
+async function fetchOne(item: DownloadRequest, ctx: PackContext): Promise<ItemOutcome> {
   const err = policyError(item.url)
   if (err) return { ok: false, item, error: err }
+  if (ctx.signal.aborted) return { ok: false, item, error: 'cancelled' }
   try {
     const res = await fetch(item.url, {
       credentials: 'include',
       referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
     })
     if (!res.ok) return { ok: false, item, error: mapHttpStatus(res.status, item.url) }
     const mime = res.headers.get('content-type') ?? undefined
@@ -29,47 +76,81 @@ async function fetchOne(item: DownloadRequest): Promise<ItemOutcome> {
     if (!mimeMatches(item.kind, mime, chosen) && !(res.url && mimeMatches(item.kind, mime, res.url))) {
       return { ok: false, item, error: 'wrong-type' }
     }
-    const data = new Uint8Array(await res.arrayBuffer())
+    const length = Number(res.headers.get('content-length'))
+    if (Number.isFinite(length) && length > 0 && ctx.bytes + length > ctx.maxBytes) throw TOO_LARGE
+    const data = await readBody(res, ctx)
     return { ok: true, name: chosen, data }
   } catch (e) {
-    const error: DownloadError = e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'network'
-    return { ok: false, item, error }
+    if (e === TOO_LARGE) return { ok: false, item, error: 'too-large' }
+    if (ctx.signal.aborted) return { ok: false, item, error: 'cancelled' }
+    // A combined abort signal can surface the timeout leg as AbortError too.
+    if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) return { ok: false, item, error: 'timeout' }
+    return { ok: false, item, error: 'network' }
   }
 }
 
-export async function packZip(items: DownloadRequest[]): Promise<OffscreenZipResult> {
+/**
+ * Fetch and pack a ZIP in the offscreen document. The archive is capped by total bytes (file count is capped by isMsg);
+ * progress is reported per item; `cancelZip` aborts the shared controller.
+ */
+export async function packZip(items: DownloadRequest[], options: PackZipOptions = {}): Promise<OffscreenZipResult> {
+  const maxBytes = options.maxBytes ?? MAX_ZIP_BYTES
+
+  const controller = new AbortController()
+  if (options.id) {
+    packAborts.get(options.id)?.abort()
+    packAborts.set(options.id, controller)
+  }
+  const ctx: PackContext = { signal: controller.signal, maxBytes, bytes: 0 }
+  const remaining = () => activeBlobs.size + inFlight - 1
+  const failed: { item: DownloadRequest; error: DownloadError }[] = []
+
   inFlight++
   try {
     const results: (ItemOutcome | undefined)[] = Array.from({ length: items.length })
     let next = 0
+    let done = 0
+    let tooLarge = false
     const worker = async () => {
-      while (next < items.length) {
+      while (!controller.signal.aborted) {
         const idx = next++
-        results[idx] = await fetchOne(items[idx]!)
+        if (idx >= items.length) return
+        const outcome = await fetchOne(items[idx]!, ctx)
+        results[idx] = outcome
+        done++
+        options.onProgress?.(done, items.length)
+        if (!outcome.ok && outcome.error === 'too-large') {
+          tooLarge = true
+          controller.abort()
+          return
+        }
       }
     }
-    const workers = Math.min(FETCH_CONCURRENCY, items.length)
-    await Promise.all(Array.from({ length: workers }, worker))
+    await Promise.all(Array.from({ length: Math.min(FETCH_CONCURRENCY, items.length) }, worker))
 
     const used = new Set<string>()
     const entries: ZipEntry[] = []
-    const failed: { item: DownloadRequest; error: DownloadError }[] = []
-
     for (const r of results) {
       if (!r) continue
       if (r.ok) entries.push({ name: uniquifyZipName(used, r.name), data: r.data })
       else failed.push({ item: r.item, error: r.error })
     }
 
-    if (!entries.length) {
-      return { ok: false, failed, error: failed[0]?.error ?? 'unknown', remaining: activeBlobs.size + inFlight - 1 }
-    }
+    if (tooLarge) return { ok: false, failed, error: 'too-large', remaining: remaining() }
+    if (controller.signal.aborted) return { ok: false, failed, error: 'cancelled', remaining: remaining() }
+    if (!entries.length) return { ok: false, failed, error: failed[0]?.error ?? 'unknown', remaining: remaining() }
 
     const { parts, size } = buildZip(entries)
     const blobUrl = URL.createObjectURL(new Blob(parts, { type: 'application/zip' }))
     activeBlobs.add(blobUrl)
     return { ok: true, blobUrl, size, failed }
+  } catch (e) {
+    const error: DownloadError = e instanceof Error && e.message === ZIP_TOO_LARGE
+      ? 'too-large'
+      : controller.signal.aborted ? 'cancelled' : 'unknown'
+    return { ok: false, failed, error, remaining: remaining() }
   } finally {
+    if (options.id) packAborts.delete(options.id)
     inFlight--
   }
 }
@@ -78,7 +159,8 @@ function isOffscreenMsg(m: unknown): m is OffscreenMsg {
   const x = m as OffscreenMsg
   if (typeof x !== 'object' || x === null || x.target !== 'offscreen') return false
   if (x.type === 'revokeBlob') return typeof x.url === 'string'
-  if (x.type === 'packZip') return Array.isArray(x.items)
+  if (x.type === 'cancelZip') return typeof x.id === 'string' && x.id.length > 0
+  if (x.type === 'packZip') return typeof x.id === 'string' && x.id.length > 0 && Array.isArray(x.items)
   return false
 }
 
@@ -91,7 +173,18 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {
     respond({ remaining: activeBlobs.size + inFlight })
     return
   }
-  packZip(msg.items).then(respond, () =>
+  if (msg.type === 'cancelZip') {
+    packAborts.get(msg.id)?.abort()
+    respond({ remaining: activeBlobs.size + inFlight })
+    return
+  }
+  const id = msg.id
+  packZip(msg.items, {
+    id,
+    onProgress: (done, total) => {
+      void chrome.runtime.sendMessage({ type: 'zipProgress', id, done, total } satisfies ZipProgressMsg).catch(() => {})
+    },
+  }).then(respond, () =>
     respond({ ok: false, failed: [], error: 'unknown', remaining: activeBlobs.size + inFlight } satisfies OffscreenZipResult),
   )
   return true

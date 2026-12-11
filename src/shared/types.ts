@@ -14,6 +14,8 @@ export interface Resource {
 export interface ScanResult {
   page: { url: string; title: string }
   resources: Resource[]
+  /** True when inline data: images were skipped to keep the scan message/storage bounded. */
+  skippedData?: boolean
 }
 
 export type DownloadError =
@@ -25,6 +27,8 @@ export type DownloadError =
   | 'server'
   | 'wrong-type'
   | 'unsupported-url'
+  | 'too-large'
+  | 'rate-limited'
   | 'disk'
   | 'cancelled'
   | 'unknown'
@@ -38,6 +42,8 @@ export const ERROR_TEXT: Record<DownloadError, string> = {
   server: 'Server error',
   'wrong-type': 'Not a valid file of this type',
   'unsupported-url': 'This link type can’t be downloaded',
+  'too-large': 'Too large for ZIP — download individually',
+  'rate-limited': 'Rate limited (429)',
   disk: 'Couldn’t save the file',
   cancelled: 'Cancelled',
   unknown: 'Download failed',
@@ -61,6 +67,18 @@ export interface Job extends DownloadRequest {
   downloadId?: number
   error?: DownloadError
   bytes?: number
+  /** ZIP packing progress while the archive is still being fetched. */
+  zipProgress?: ZipProgressState
+}
+
+export interface ZipProgressState {
+  done: number
+  total: number
+}
+
+export interface ZipProgressMsg extends ZipProgressState {
+  type: 'zipProgress'
+  id: string
 }
 
 export type Position = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left'
@@ -75,9 +93,21 @@ export interface Settings {
   folder: string
   /** Bundle multi-file downloads from the popup into a single .zip archive (one Save As prompt). */
   zipBulk: boolean
+  /** Show a system notification when a batch finishes (and the popup is closed). */
+  notify: boolean
+  /** How many direct downloads may run at once (1–6). */
+  concurrency: number
 }
 
-export const DEFAULT_SETTINGS: Settings = { overlay: true, minSize: 100, position: 'top-right', folder: '', zipBulk: true }
+export const DEFAULT_SETTINGS: Settings = {
+  overlay: true,
+  minSize: 100,
+  position: 'top-right',
+  folder: '',
+  zipBulk: true,
+  notify: true,
+  concurrency: 3,
+}
 
 /**
  * Origins where the in-page button is turned off (`sites[origin] === false`). Kept in storage.local under
@@ -86,9 +116,13 @@ export const DEFAULT_SETTINGS: Settings = { overlay: true, minSize: 100, positio
 export type Sites = Record<string, boolean>
 
 export const HISTORY_CAP = 200
-export const CONCURRENCY = 3
 export const MAX_RESOURCES = 2000
 export const MAX_URL_LENGTH = 2_000_000
+/** Inline data: payload budget for the top frame's scan; each iframe gets an eighth (see content/index.ts). */
+export const MAX_SCAN_DATA_BYTES = 8 * 1024 * 1024
+/** One ZIP selection is capped so the offscreen document cannot exhaust memory or produce a ZIP32 overflow. */
+export const MAX_ZIP_FILES = 500
+export const MAX_ZIP_BYTES = 1024 * 1024 * 1024
 
 export type Msg =
   | { type: 'scan'; minSize: number }
@@ -97,17 +131,20 @@ export type Msg =
   | { type: 'clearHistory' }
   | { type: 'download'; items: DownloadRequest[]; origin: 'popup' | 'overlay' }
   | { type: 'downloadZip'; items: DownloadRequest[]; archiveName: string }
+  | { type: 'cancel'; id: string }
+  | { type: 'cancelAll' }
   | { type: 'jobUpdate'; url: string; state: JobState; error?: DownloadError }
 
 export type OffscreenMsg =
-  | { target: 'offscreen'; type: 'packZip'; items: DownloadRequest[] }
+  | { target: 'offscreen'; type: 'packZip'; id: string; items: DownloadRequest[] }
+  | { target: 'offscreen'; type: 'cancelZip'; id: string }
   | { target: 'offscreen'; type: 'revokeBlob'; url: string }
 
 export type OffscreenZipResult =
   | { ok: true; blobUrl: string; size: number; failed: { item: DownloadRequest; error: DownloadError }[] }
   | { ok: false; failed: { item: DownloadRequest; error: DownloadError }[]; error: DownloadError; remaining: number }
 
-const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'clearHistory', 'download', 'downloadZip', 'jobUpdate'])
+const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'clearHistory', 'download', 'downloadZip', 'cancel', 'cancelAll', 'jobUpdate'])
 
 const isRequest = (r: unknown): r is DownloadRequest => {
   const x = r as DownloadRequest
@@ -125,13 +162,19 @@ export function isMsg(m: unknown): m is Msg {
   if (typeof x !== 'object' || x === null || x.target !== undefined || !TYPES.has(x.type)) return false
   if (x.type === 'download') return Array.isArray(x.items) && x.items.length <= MAX_RESOURCES && x.items.every(isRequest) && (x.origin === 'popup' || x.origin === 'overlay')
   if (x.type === 'downloadZip') {
-    return Array.isArray(x.items) && x.items.length > 0 && x.items.length <= MAX_RESOURCES && x.items.every(isRequest) && typeof x.archiveName === 'string' && x.archiveName.length <= 200
+    return Array.isArray(x.items) && x.items.length > 0 && x.items.length <= MAX_ZIP_FILES && x.items.every(isRequest) && typeof x.archiveName === 'string' && x.archiveName.length <= 200
   }
+  if (x.type === 'cancel') return typeof x.id === 'string' && x.id.length > 0 && x.id.length <= 100
   if (x.type === 'scan') return typeof x.minSize === 'number'
   return true
 }
 
+/** Progress comes only from our offscreen document; the worker checks the sender before trusting it. */
+export const isZipProgress = (m: unknown): m is ZipProgressMsg => (m as ZipProgressMsg | null)?.type === 'zipProgress'
+
 export async function getSettings(): Promise<Settings> {
-  const { settings } = await chrome.storage.sync.get('settings')
-  return { ...DEFAULT_SETTINGS, ...(settings as Partial<Settings> | undefined) }
+  // Callers (download queue, filenames, overlay) must keep working on defaults if sync storage fails.
+  const { settings } = await chrome.storage.sync.get('settings').catch(() => ({ settings: undefined }))
+  const merged = { ...DEFAULT_SETTINGS, ...(settings as Partial<Settings> | undefined) }
+  return { ...merged, concurrency: Math.max(1, Math.min(6, Math.round(merged.concurrency) || DEFAULT_SETTINGS.concurrency)) }
 }

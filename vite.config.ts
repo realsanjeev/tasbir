@@ -15,7 +15,7 @@ export default defineConfig(({ mode }) => ({
           target: 'chrome123',
           cssTarget: 'chrome123',
           rolldownOptions: {
-            input: { popup: 'popup.html', offscreen: 'offscreen.html', sw: 'src/background/sw.ts' },
+            input: { popup: 'popup.html', offscreen: 'offscreen.html', welcome: 'welcome.html', sw: 'src/background/sw.ts' },
             output: { entryFileNames: '[name].js', chunkFileNames: 'chunks/[name]-[hash].js', assetFileNames: 'assets/[name]-[hash][extname]' },
           },
         },
