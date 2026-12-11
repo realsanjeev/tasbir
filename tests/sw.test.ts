@@ -257,4 +257,96 @@ describe('runtime messages and commands', () => {
     expect(c.scripting.executeScript).toHaveBeenCalledWith({ target: { tabId: 12 }, files: ['content.js'] })
     expect(c.tabs.sendMessage).toHaveBeenCalledWith(12, { type: 'downloadFocused' })
   })
+
+  it('bundles bulk downloads into a ZIP via the offscreen document, names it cleanly, and revokes the blob after completion', async () => {
+    await c.storage.sync.set({ settings: { folder: 'Albums' } })
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      const m = msg as { target?: string; type?: string }
+      if (m.target === 'offscreen' && m.type === 'packZip') {
+        return {
+          ok: true,
+          blobUrl: 'blob:chrome-extension://ext/abc',
+          size: 4096,
+          failed: [{ item: req(2), error: 'forbidden' }],
+        }
+      }
+      if (m.target === 'offscreen' && m.type === 'revokeBlob') return { remaining: 0 }
+      return true
+    }) as never)
+
+    await sw.enqueueZip([req(1), req(2)], 'Reddit Pics')
+    await flush()
+    expect(c.offscreen.createDocument).toHaveBeenCalledTimes(1)
+    expect(c.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ url: 'blob:chrome-extension://ext/abc' }))
+
+    // Chrome suggests a random UUID for blob: URLs; chooseFilename must keep our archive name + folder.
+    const suggest = vi.fn()
+    sw.onDeterminingFilename(
+      { id: 1, url: 'blob:chrome-extension://ext/abc', filename: '550e8400-e29b-41d4-a716-446655440000', mime: 'application/zip' } as chrome.downloads.DownloadItem,
+      suggest,
+    )
+    await flush()
+    expect(suggest).toHaveBeenCalledWith({ filename: 'Albums/Reddit Pics.zip', conflictAction: 'uniquify' })
+
+    await finishDownload(1, 'complete', undefined, 'application/zip')
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/abc' })
+    expect(c.offscreen.closeDocument).toHaveBeenCalledTimes(1)
+    const h = await history()
+    expect(h[0]).toMatchObject({ filename: 'Reddit Pics.zip', state: 'done', url: '' })
+    expect(h[1]).toMatchObject({ url: 'https://example.com/img/2.jpg', state: 'failed', error: 'forbidden' })
+  })
+
+  it('rejects clearHistory and downloadZip from web content scripts, closes offscreen on all-failed ZIP, and deduplicates concurrent packs', async () => {
+    const [onMessage] = c.runtime.onMessage.listeners
+    const webSender = { id: 'ext', url: 'https://evil.example/page', tab: { id: 3 } }
+    const popupSender = { id: 'ext', url: 'chrome-extension://ext/popup.html' }
+
+    const respondWeb = vi.fn()
+    onMessage!({ type: 'clearHistory' }, webSender, respondWeb)
+    onMessage!({ type: 'downloadZip', archiveName: 'x.zip', items: [req(1)] }, webSender, respondWeb)
+    expect(respondWeb).not.toHaveBeenCalled()
+
+    const gate = Promise.withResolvers<unknown>()
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      const m = msg as { target?: string; type?: string }
+      if (m.target === 'offscreen' && m.type === 'packZip') return gate.promise
+      return true
+    }) as never)
+
+    const r1 = vi.fn()
+    const r2 = vi.fn()
+    onMessage!({ type: 'downloadZip', archiveName: 'Album.zip', items: [req(1), req(2)] }, popupSender, r1)
+    onMessage!({ type: 'downloadZip', archiveName: 'Album.zip', items: [req(1), req(2)] }, popupSender, r2)
+    await flush()
+    expect(r1).toHaveBeenCalledWith(true)
+    expect(r2).toHaveBeenCalledWith(true)
+    // Duplicate click for the same pageUrl must only invoke packZip once.
+    const packCalls = (c.runtime.sendMessage.mock.calls as unknown[][]).filter(
+      ([m]) => typeof m === 'object' && m !== null && (m as { type?: string }).type === 'packZip',
+    )
+    expect(packCalls).toHaveLength(1)
+
+    gate.resolve({ ok: false, failed: [{ item: req(1), error: 'not-found' }], error: 'not-found', remaining: 0 })
+    await flush()
+    expect(c.offscreen.closeDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('reconciles orphaned zip: and blob: jobs on service-worker restart without re-downloading them', async () => {
+    c.runtime.sendMessage.mockResolvedValue({ remaining: 0 } as never)
+    await c.storage.session.set({
+      jobs: [
+        { ...req(1), id: 'z1', url: 'zip:old-pack', kind: 'document', filename: 'Old.zip', state: 'downloading', origin: 'popup', time: 0 },
+        { ...req(2), id: 'z2', url: 'blob:chrome-extension://ext/orphan', kind: 'document', filename: 'Orphan.zip', state: 'downloading', origin: 'popup', time: 0 },
+      ],
+    })
+    vi.resetModules()
+    sw = await import('../src/background/sw')
+    await flush()
+
+    expect(c.downloads.download).not.toHaveBeenCalled()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/orphan' })
+    const h = await history()
+    expect(h.find((j) => j.id === 'z1')).toMatchObject({ state: 'failed', error: 'cancelled', url: '' })
+    expect(h.find((j) => j.id === 'z2')).toMatchObject({ state: 'failed', error: 'cancelled', url: '' })
+  })
 })

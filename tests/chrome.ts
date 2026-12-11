@@ -47,7 +47,18 @@ export function installChrome() {
   }
 
   const c = {
-    runtime: { id: 'ext', onMessage: event(), sendMessage: vi.fn(async () => true) },
+    runtime: {
+      id: 'ext',
+      onMessage: event(),
+      sendMessage: vi.fn(async () => true),
+      getURL: vi.fn((p: string) => `chrome-extension://ext/${p}`),
+      getContexts: vi.fn(async () => []),
+    },
+    offscreen: {
+      createDocument: vi.fn(async () => {}),
+      closeDocument: vi.fn(async () => {}),
+      Reason: { BLOBS: 'BLOBS' },
+    },
     storage: { session: area('session'), local: area('local'), sync: area('sync'), onChanged: onStorage },
     downloads,
     tabs: { sendMessage: vi.fn(async () => undefined), query: vi.fn(async () => []) },

@@ -148,6 +148,17 @@ export function SettingsPanel({ settings, save, sites, setSite }: {
         </label>
       </div>
 
+      <div className="field check">
+        <label>
+          <input
+            type="checkbox"
+            checked={settings.zipBulk}
+            onChange={(e) => persist(save({ zipBulk: e.target.checked }))}
+          />
+          Bundle multiple downloads into a single ZIP file
+        </label>
+      </div>
+
       <div className="field">
         <label>
           Save into subfolder of Downloads

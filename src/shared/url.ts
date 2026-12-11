@@ -135,3 +135,51 @@ export function mapInterrupt(reason: string | undefined, url: string): DownloadE
   if (reason.startsWith('SERVER_')) return signed ? 'expired' : 'server'
   return 'unknown'
 }
+
+/** Map an HTTP failure status from fetch() onto the same error taxonomy. */
+export function mapHttpStatus(status: number, url: string): DownloadError {
+  const signed = isSignedUrl(url)
+  if (status === 401 || status === 403) return signed ? 'expired' : 'forbidden'
+  if (status === 404 || status === 410) return signed ? 'expired' : 'not-found'
+  if (status === 408 || status === 504) return 'timeout'
+  if (status >= 500) return signed ? 'expired' : 'server'
+  return 'unknown'
+}
+
+/** Extract a filename from a Content-Disposition header (supports RFC 5987 filename* and plain filename). */
+export function parseContentDisposition(header: string | null): string | null {
+  if (!header) return null
+  const ext = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(header)
+  if (ext?.[1]) {
+    try {
+      return decodeURIComponent(ext[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      /* malformed percent-encoding: fall back to plain filename= */
+    }
+  }
+  const plain = /filename\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i.exec(header)
+  return (plain?.[1] ?? plain?.[2])?.trim() || null
+}
+
+/** Server's own name, or a bare page number: use our fallback name. */
+const GENERIC_NAME = /^(\d+|(download|image|file|index|unnamed|untitled)?)(\.\w+)?$/i
+
+/** Choose a clean filename (with extension from MIME and optional Downloads subfolder). */
+export function pickFilename(serverName: string, fallbackName: string, mime: string | undefined, folder = ''): string {
+  const base = serverName.split(/[/\\]/).pop() ?? ''
+  const name = ensureExt(sanitizeFilename(GENERIC_NAME.test(base) ? fallbackName : base) || 'download', mime)
+  const dir = sanitizeFolder(folder)
+  return dir ? `${dir}/${name}` : name
+}
+
+/** Clean `.zip` archive filename derived from the page title or host. */
+export function archiveFilename(pageTitle: string, pageUrl: string): string {
+  let host = ''
+  try {
+    host = new URL(pageUrl).hostname
+  } catch {
+    /* ignore */
+  }
+  const stem = sanitizeFilename(pageTitle).slice(0, 100).replace(/[.\s]+$/g, '') || sanitizeFilename(host) || 'downloads'
+  return stem.toLowerCase().endsWith('.zip') ? stem : `${stem}.zip`
+}

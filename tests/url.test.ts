@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_RESOURCES, MAX_URL_LENGTH, isMsg } from '../src/shared/types'
 import {
-  ensureExt, filenameFromUrl, isSignedUrl, mapInterrupt, mimeMatches, normalizeUrl, parseSrcset, policyError, sanitizeFilename,
+  archiveFilename, ensureExt, filenameFromUrl, isSignedUrl, mapHttpStatus, mapInterrupt, mimeMatches, normalizeUrl,
+  parseContentDisposition, parseSrcset, policyError, sanitizeFilename,
 } from '../src/shared/url'
 import { compareImageQuality, parseImageVariant } from '../src/shared/variants'
 
@@ -107,6 +108,15 @@ describe('policy and errors', () => {
     expect(mapInterrupt('USER_CANCELED', 'https://a/x')).toBe('cancelled')
     expect(mapInterrupt(undefined, 'https://a/x')).toBe('unknown')
     expect(isSignedUrl('https://a/x?width=10')).toBe(false)
+    expect(mapHttpStatus(403, 'https://a/x')).toBe('forbidden')
+    expect(mapHttpStatus(403, 'https://a/x?sig=1')).toBe('expired')
+    expect(mapHttpStatus(404, 'https://a/x')).toBe('not-found')
+    expect(mapHttpStatus(410, 'https://a/x')).toBe('not-found')
+    expect(mapHttpStatus(502, 'https://a/x')).toBe('server')
+    expect(parseContentDisposition('attachment; filename="Quarterly Export.pdf"')).toBe('Quarterly Export.pdf')
+    expect(parseContentDisposition("attachment; filename*=UTF-8''My%20Report.pdf")).toBe('My Report.pdf')
+    expect(archiveFilename('My Gallery: 2026', 'https://example.com/')).toBe('My Gallery_ 2026.zip')
+    expect(archiveFilename('', 'https://www.reddit.com/r/pics')).toBe('www.reddit.com.zip')
   })
 })
 

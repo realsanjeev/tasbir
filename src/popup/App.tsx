@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { DEFAULT_SETTINGS, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
-import { DOC_EXT } from '../shared/url'
+import { DOC_EXT, archiveFilename } from '../shared/url'
 import { fileType, formatBytes, hostOf } from './format'
 import { HistoryPanel } from './HistoryPanel'
 import { targetTabId, useStored } from './hooks'
@@ -44,6 +44,8 @@ export function App() {
   const [sizes, setSizes] = useState<Record<string, number>>({})
   const [dims, setDims] = useState<Record<string, [number, number]>>({})
   const [progress, setProgress] = useState<Record<number, [number, number]>>({})
+  const [packingZip, setPackingZip] = useState(false)
+  const packingZipRef = useRef(false)
   const [announcement, setAnnouncement] = useState('')
   const scanSeq = useRef(0)
   const probedUrls = useRef<Set<string>>(new Set())
@@ -184,6 +186,7 @@ export function App() {
   }, [jobs, history])
 
   const pageUrl = scan?.page.url
+  const pageTitle = scan?.page.title ?? ''
   const download = useCallback((items: Resource[]) => {
     const fresh = items.filter((r) => !inFlightUrls.has(r.url))
     if (!fresh.length || !pageUrl) return
@@ -196,6 +199,33 @@ export function App() {
     void chrome.runtime.sendMessage(msg).catch(() => false)
       .then((ok) => setAnnouncement(ok === true ? `Started downloading ${label}.` : `Couldn’t start downloading ${label}.`))
   }, [inFlightUrls, pageUrl])
+
+  // Clear optimistic ZIP lock once session jobs or history reflect the update.
+  useEffect(() => {
+    packingZipRef.current = false
+    setPackingZip(false)
+  }, [jobs, history])
+
+  const downloadZip = useCallback((items: Resource[]) => {
+    if (!items.length || !pageUrl || packingZipRef.current) return
+    packingZipRef.current = true
+    setPackingZip(true)
+    const archiveName = archiveFilename(pageTitle, pageUrl)
+    const msg: Msg = {
+      type: 'downloadZip',
+      archiveName,
+      items: items.map((r) => ({ url: r.url, kind: r.kind, filename: r.filename, pageUrl })),
+    }
+    void chrome.runtime.sendMessage(msg).catch(() => false).then((ok) => {
+      if (ok === true) {
+        setAnnouncement(`Packing ${items.length} items into ${archiveName}.`)
+      } else {
+        packingZipRef.current = false
+        setPackingZip(false)
+        setAnnouncement(`Couldn’t pack ${archiveName}.`)
+      }
+    })
+  }, [pageTitle, pageUrl])
 
   const downloadOne = useCallback((r: Resource) => download([r]), [download])
 
@@ -236,6 +266,8 @@ export function App() {
   const shownSelected = useMemo(() => shown.filter((r) => selected.has(r.url)), [shown, selected])
   const bulkTargets = shownSelected.length ? shownSelected : shown
   const bulkActionable = useMemo(() => bulkTargets.filter((r) => !inFlightUrls.has(r.url)), [bulkTargets, inFlightUrls])
+  const zipMode = settings.zipBulk && bulkTargets.length > 1
+  const zipBusy = packingZip || jobs.some((j) => j.url.startsWith('zip:') || j.url.startsWith('blob:'))
   const activeCount = jobs.length
 
   useEffect(() => {
@@ -410,14 +442,20 @@ export function App() {
                   <button
                     type="button"
                     className="primary"
-                    disabled={bulkActionable.length === 0}
-                    onClick={() => download(bulkTargets)}
+                    disabled={zipMode ? zipBusy : bulkActionable.length === 0}
+                    onClick={() => (zipMode ? downloadZip(bulkTargets) : download(bulkTargets))}
                   >
-                    {bulkActionable.length === 0
-                      ? `Downloading (${bulkTargets.length})…`
-                      : shownSelected.length
-                        ? `Download selected (${shownSelected.length})`
-                        : `Download all (${shown.length})`}
+                    {zipMode
+                      ? zipBusy
+                        ? 'Packing ZIP…'
+                        : shownSelected.length
+                          ? `Download ZIP (${shownSelected.length})`
+                          : `Download all as ZIP (${shown.length})`
+                      : bulkActionable.length === 0
+                        ? `Downloading (${bulkTargets.length})…`
+                        : shownSelected.length
+                          ? `Download selected (${shownSelected.length})`
+                          : `Download all (${shown.length})`}
                   </button>
                 </div>
                 <ul className="list">

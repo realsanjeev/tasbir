@@ -1,25 +1,45 @@
+import { readFileSync } from 'node:fs'
 import { SITE, downloads, expect, openPopup, test, waitForDownload } from './fixtures'
 
-test('popup lists images and documents and bulk-downloads them', async ({ context, sw }) => {
+/** Read filenames from the Central Directory of a downloaded ZIP file on disk. */
+function zipFileNames(filePath: string): string[] {
+  const buf = readFileSync(filePath)
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  const eocd = buf.byteLength - 22
+  if (view.getUint32(eocd, true) !== 0x06054b50) throw new Error('Not a valid ZIP archive')
+  const count = view.getUint16(eocd + 10, true)
+  let off = view.getUint32(eocd + 16, true)
+  const names: string[] = []
+  const dec = new TextDecoder()
+  for (let i = 0; i < count; i++) {
+    const nameLen = view.getUint16(off + 28, true)
+    names.push(dec.decode(buf.subarray(off + 46, off + 46 + nameLen)))
+    off += 46 + nameLen
+  }
+  return names
+}
+
+test('popup bundles bulk images and documents into a single ZIP by default', async ({ context, sw }) => {
   const page = await context.newPage()
   await page.goto(`${SITE}/gallery.html`)
   const popup = await openPopup(context, sw, `${SITE}/gallery.html`)
-  // plain, linked, background, lazy (data-src) and icon: the popup filters by the file's natural size
-  // (icon.png is a 128×128 file shown at 24px). Only the in-page button uses rendered size.
   await expect(popup.getByRole('tab', { name: 'Images (5)' })).toBeVisible()
   await expect(popup.getByRole('tab', { name: 'Documents (2)' })).toBeVisible()
-  await popup.getByRole('button', { name: 'Download all (5)' }).click()
-  for (const name of ['plain', 'linked', 'background', 'lazy', 'icon']) await waitForDownload(sw, (d) => d.url === `${SITE}/img/${name}.png`)
-  await expect(popup.getByText('Downloaded')).toHaveCount(5)
+
+  await popup.getByRole('button', { name: 'Download all as ZIP (5)' }).click()
+  const imgZip = await waitForDownload(sw, (d) => d.filename.endsWith('E2E Gallery.zip'))
+  expect(zipFileNames(imgZip.filename).sort()).toEqual(['background.png', 'icon.png', 'lazy.png', 'linked.png', 'plain.png'])
 
   await popup.getByRole('tab', { name: 'Documents (2)' }).click()
-  await popup.getByRole('button', { name: 'Download all (2)' }).click()
-  const exp = await waitForDownload(sw, (d) => d.url === `${SITE}/files/export`)
-  expect(exp.filename).toMatch(/Quarterly Export\.pdf$/) // Content-Disposition wins
-  await waitForDownload(sw, (d) => d.url === `${SITE}/files/report.pdf`)
+  await popup.getByRole('button', { name: 'Download all as ZIP (2)' }).click()
+  const docZip = await waitForDownload(sw, (d) => d.id !== imgZip.id && d.filename.endsWith('.zip'))
+  expect(zipFileNames(docZip.filename).sort()).toEqual(['Quarterly Export.pdf', 'report.pdf'])
 })
 
-test('popup shows clear errors for 403, 404, 410, expired and wrong-type responses', async ({ context, sw }) => {
+test('popup shows clear errors for 403, 404, 410, expired and wrong-type responses (individual mode)', async ({ context, sw }) => {
+  await sw.evaluate(async () => {
+    await chrome.storage.sync.set({ settings: { zipBulk: false } })
+  })
   const page = await context.newPage()
   await page.goto(`${SITE}/errors.html`)
   const popup = await openPopup(context, sw, `${SITE}/errors.html`)

@@ -329,6 +329,27 @@ describe('popup', () => {
     expect(el.textContent).not.toContain('banner.png')
     expect(el.textContent).toContain('Download all (1)')
 
+    // Reset filter to 2+ items and verify bulk download sends downloadZip once even on rapid double-click.
+    await act(async () => jpgChip.click())
+    const zipBtn = [...el.querySelectorAll<HTMLButtonElement>('button.primary')][0]!
+    expect(zipBtn.textContent).toBe('Download all as ZIP (2)')
+    c.runtime.sendMessage.mockClear()
+    await act(async () => {
+      zipBtn.click()
+      zipBtn.click()
+    })
+    expect(zipBtn.disabled).toBe(true)
+    expect(zipBtn.textContent).toBe('Packing ZIP…')
+    expect(c.runtime.sendMessage).toHaveBeenCalledTimes(1)
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'downloadZip',
+      archiveName: 'Gallery.zip',
+      items: [
+        { url: 'https://example.com/photo.jpg', kind: 'image', filename: 'photo.jpg', pageUrl: page.url },
+        { url: 'https://example.com/banner.png', kind: 'image', filename: 'banner.png', pageUrl: page.url },
+      ],
+    })
+
     // Documents tab keeps filename/type text search.
     await act(async () => el.querySelector<HTMLButtonElement>('#tab-document')!.click())
     const filterInput = el.querySelector<HTMLInputElement>('input[type="search"]')!

@@ -13,7 +13,7 @@ Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**,
 
 ## Use
 
-- **Popup** (toolbar icon): the **Images** and **Documents** tabs list what was detected, with a preview, type, dimensions, size (when the server allows it) and filename. Download one item, a selection, or everything. **History** keeps the last 200 downloads and their errors. **Settings** covers the image button, minimum size, button position and an optional subfolder (by default files go straight into your Downloads folder).
+- **Popup** (toolbar icon): the **Images** and **Documents** tabs list what was detected, with a preview, type, dimensions, size (when the server allows it) and filename. Download one item directly, or bundle a selection / all items into a single `.zip` archive (so Chrome's "Ask where to save each file before downloading" only prompts once). **History** keeps the last 200 downloads and their errors. **Settings** covers the image button, minimum size, button position, ZIP bundling, and an optional subfolder (by default files go straight into your Downloads folder).
 - **In-page image button**: on for every site. Hover an image (default ≥100×100 rendered px) and click the button in its top-right corner (the corner is configurable). Turn it off for one site from the Images tab, or everywhere in Settings.
 - **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D** (changeable at `chrome://extensions/shortcuts`). This works on any site, even where the in-page button is turned off.
 
@@ -31,9 +31,10 @@ Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**,
 ## Architecture
 
 ```
-src/shared/      types.ts (data model, message protocol, settings, error texts), url.ts (URL/filename/MIME/policy helpers), variants.ts (image variant canonicalization and quality ranking)
+src/shared/      types.ts (data model, message protocol, settings, error texts), url.ts (URL/filename/MIME/policy helpers), variants.ts (image variant canonicalization and quality ranking), zip.ts (zero-dependency STORE ZIP archive builder)
 src/content/     index.ts (entry), detect.ts (detector pipeline), overlay.ts (in-page button)
-src/background/  sw.ts (download queue, filenames, MIME check, history, shortcut)
+src/background/  sw.ts (download queue, ZIP orchestration, filenames, MIME check, history, shortcut)
+src/offscreen/   offscreen.ts (offscreen document that fetches and packs bulk ZIP Blobs)
 src/popup/       App.tsx, HistoryPanel.tsx, ResourceRow.tsx, SettingsPanel.tsx, JobStatus.tsx, format.ts, hooks.ts, main.tsx, popup.css
 ```
 
@@ -49,8 +50,9 @@ src/popup/       App.tsx, HistoryPanel.tsx, ResourceRow.tsx, SettingsPanel.tsx, 
 | `activeTab` | Scan the current tab only when you open the popup or press the shortcut. No standing access to any site |
 | `scripting` | Inject the scanner into tabs that were open before install |
 | `downloads` | Download files, name them, track progress and errors, delete wrong-type files |
-| `storage` | Settings (sync), active queue (session), history (local) |
-| Content script on `<all_urls>` | The hover button must work on every page before you click anything. Chrome shows "Read and change all your data on all websites" at install. The script only reads the page's DOM for image URLs; nothing is sent anywhere |
+| `storage` | Settings (sync), active queue (session), history and per-site off list (local) |
+| `offscreen` | Create a temporary offscreen document to pack bulk ZIP `Blob` URLs that stay valid even if the popup closes when Chrome's Save As dialog opens |
+| Host permission & content script on `<all_urls>` | The hover button runs on every page before you click anything, and bulk ZIP packing fetches cross-origin images without CORS blocks. Chrome shows "Read and change all your data on all websites" at install. Nothing is sent to any third-party server |
 
 There are no `tabs`, `cookies` or `webRequest` permissions, and no remote code.
 

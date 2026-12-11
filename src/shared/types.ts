@@ -73,9 +73,11 @@ export interface Settings {
   position: Position
   /** Optional subfolder inside the Downloads folder; empty = Downloads root. */
   folder: string
+  /** Bundle multi-file downloads from the popup into a single .zip archive (one Save As prompt). */
+  zipBulk: boolean
 }
 
-export const DEFAULT_SETTINGS: Settings = { overlay: true, minSize: 100, position: 'top-right', folder: '' }
+export const DEFAULT_SETTINGS: Settings = { overlay: true, minSize: 100, position: 'top-right', folder: '', zipBulk: true }
 
 /**
  * Origins where the in-page button is turned off (`sites[origin] === false`). Kept in storage.local under
@@ -94,9 +96,18 @@ export type Msg =
   | { type: 'getShortcut' }
   | { type: 'clearHistory' }
   | { type: 'download'; items: DownloadRequest[]; origin: 'popup' | 'overlay' }
+  | { type: 'downloadZip'; items: DownloadRequest[]; archiveName: string }
   | { type: 'jobUpdate'; url: string; state: JobState; error?: DownloadError }
 
-const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'clearHistory', 'download', 'jobUpdate'])
+export type OffscreenMsg =
+  | { target: 'offscreen'; type: 'packZip'; items: DownloadRequest[] }
+  | { target: 'offscreen'; type: 'revokeBlob'; url: string }
+
+export type OffscreenZipResult =
+  | { ok: true; blobUrl: string; size: number; failed: { item: DownloadRequest; error: DownloadError }[] }
+  | { ok: false; failed: { item: DownloadRequest; error: DownloadError }[]; error: DownloadError; remaining: number }
+
+const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'clearHistory', 'download', 'downloadZip', 'jobUpdate'])
 
 const isRequest = (r: unknown): r is DownloadRequest => {
   const x = r as DownloadRequest
@@ -110,9 +121,12 @@ const isRequest = (r: unknown): r is DownloadRequest => {
 
 /** Guard at every onMessage boundary; messages from content scripts are untrusted. */
 export function isMsg(m: unknown): m is Msg {
-  const x = m as Msg
-  if (typeof x !== 'object' || x === null || !TYPES.has(x.type)) return false
+  const x = m as Msg & { target?: unknown }
+  if (typeof x !== 'object' || x === null || x.target !== undefined || !TYPES.has(x.type)) return false
   if (x.type === 'download') return Array.isArray(x.items) && x.items.length <= MAX_RESOURCES && x.items.every(isRequest) && (x.origin === 'popup' || x.origin === 'overlay')
+  if (x.type === 'downloadZip') {
+    return Array.isArray(x.items) && x.items.length > 0 && x.items.length <= MAX_RESOURCES && x.items.every(isRequest) && typeof x.archiveName === 'string' && x.archiveName.length <= 200
+  }
   if (x.type === 'scan') return typeof x.minSize === 'number'
   return true
 }

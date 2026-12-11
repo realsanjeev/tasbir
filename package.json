@@ -8,7 +8,7 @@
     "typecheck": "tsc",
     "lint": "oxlint --deny-warnings src tests e2e",
     "test": "vitest run",
-    "e2e": "E2E=1 npm run build && playwright test",
+    "e2e": "npm run build && playwright test",
     "zip": "npm run build && cd dist && zip -qr ../resource-saver.zip ."
   },
   "devDependencies": {
