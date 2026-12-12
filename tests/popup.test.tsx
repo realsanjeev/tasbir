@@ -852,6 +852,95 @@ describe('popup', () => {
     })
     expect(el.textContent).toContain('Couldn’t save settings')
   })
+
+  it('shows visible ZIP progress, saved confirmation, and error banners on the resource tab', async () => {
+    await renderWith({
+      page,
+      resources: [
+        { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg' },
+        { url: 'https://example.com/b.jpg', kind: 'image', filename: 'b.jpg' },
+      ],
+    })
+    // Immediate sendMessage failure surfaces a visible error banner (not only sr-only).
+    c.runtime.sendMessage.mockResolvedValueOnce(false as never)
+    const zipBtn = el.querySelector<HTMLButtonElement>('.bulk button.primary')!
+    await act(async () => {
+      zipBtn.click()
+      await flush()
+    })
+    expect(el.querySelector('.notice.error.zip-banner')?.textContent).toContain('Couldn’t start packing Gallery.zip')
+
+    // Start again: active ZIP progress banner appears on the Images tab, then turns into a Saved banner.
+    c.runtime.sendMessage.mockResolvedValueOnce('z-live' as never)
+    await act(async () => {
+      zipBtn.click()
+      await flush()
+    })
+    await act(async () => {
+      await c.storage.session.set({
+        jobs: [{
+          id: 'z-live', url: 'zip:1', kind: 'document', filename: 'Gallery.zip',
+          pageUrl: page.url, origin: 'popup', state: 'downloading', time: Date.now(),
+          zipProgress: { done: 1, total: 2 },
+        }],
+      })
+      await flush()
+    })
+    expect(el.querySelector('.notice.info.zip-banner')?.textContent).toContain('Packing Gallery.zip… 1/2')
+
+    // Banner remains visible even when the active list is empty (e.g. switching to Documents with 0 docs).
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-document')!.click())
+    expect(el.querySelector('.notice.info.zip-banner')?.textContent).toContain('Packing Gallery.zip… 1/2')
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-image')!.click())
+
+    await act(async () => {
+      await c.storage.session.set({ jobs: [] })
+      await c.storage.local.set({
+        history: [{
+          id: 'z-live', url: '', kind: 'document', filename: 'Gallery.zip',
+          pageUrl: page.url, origin: 'popup', state: 'done', downloadId: 7, time: Date.now(),
+        }],
+      })
+      await flush()
+    })
+    expect(el.querySelector('.notice.ok.zip-banner')?.textContent).toContain('Saved Gallery.zip')
+
+    // Clicking Show on a moved/deleted ZIP reports the error instead of failing silently.
+    const showBtn = [...el.querySelectorAll<HTMLButtonElement>('.zip-banner button')].find((b) => b.textContent === 'Show')!
+    await act(async () => {
+      showBtn.click()
+      await flush()
+    })
+    expect(el.querySelector('.notice.error.zip-banner')?.textContent).toContain('File was moved or deleted')
+    expect(c.downloads.show).not.toHaveBeenCalled()
+
+    // Starting a new ZIP right after does not flash the previous saved ZIP, and surfaces failure + History link.
+    c.runtime.sendMessage.mockResolvedValueOnce('z-fail' as never)
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('.bulk button.primary')!.click()
+      await flush()
+    })
+    expect(el.querySelector('.notice.ok.zip-banner')).toBeNull()
+    await act(async () => {
+      await c.storage.local.set({
+        history: [
+          {
+            id: 'z-fail', url: '', kind: 'document', filename: 'Gallery.zip',
+            pageUrl: '', origin: 'popup', state: 'failed', error: 'forbidden', time: Date.now(),
+          },
+          {
+            id: 'z-live', url: '', kind: 'document', filename: 'Gallery.zip',
+            pageUrl: page.url, origin: 'popup', state: 'done', downloadId: 7, time: Date.now(),
+          },
+        ],
+      })
+      await flush()
+    })
+    expect(el.querySelector('.notice.error.zip-banner')?.textContent).toContain('Access denied (403)')
+    const historyBtn = [...el.querySelectorAll<HTMLButtonElement>('.zip-banner button')].find((b) => b.textContent === 'History')!
+    await act(async () => historyBtn.click())
+    expect(el.querySelector('#tab-history')?.getAttribute('aria-selected')).toBe('true')
+  })
 })
 
 describe('formatting', () => {

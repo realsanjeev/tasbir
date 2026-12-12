@@ -1,4 +1,4 @@
-# Resource Saver
+# Tasbir – Image & Document Downloader
 
 A Chrome / Chromium (Manifest V3) extension that finds the images and public documents on the page you're viewing and downloads them — from the popup, from a hover button, or from the right-click menu.
 
@@ -23,7 +23,7 @@ The first install opens a short welcome page explaining the site access and the 
 
 ## Settings
 
-Hover button on/off, minimum image size, button corner, simultaneous downloads (1–6), ZIP bundling, completion notifications, and an optional Downloads subfolder. Settings sync across Chrome profiles; per-site off entries and history stay local. Reset settings or clear the per-site off list from the same panel.
+Hover button on/off, minimum image size, button corner, simultaneous downloads (1–6), ZIP bundling, completion notifications, original-size Google images (on by default), and an optional Downloads subfolder. Settings sync across Chrome profiles; per-site off entries and history stay local. Reset settings or clear the per-site off list from the same panel.
 
 ## Scripts
 
@@ -51,7 +51,7 @@ src/welcome/     first-run page styles/script; welcome.html at the root
 - **Service worker**: one download pipeline shared by the popup, hover button and context menus. The queue (3 at a time by default, configurable 1–6) lives in `storage.session`; history (capped at 200) in `storage.local`. Filenames come from Content-Disposition, then the URL, then the page title, with a MIME-derived extension, Windows-safe names, and a path-length budget. Completion checks the MIME type and deletes HTML login/error pages saved under an image name. Errors map to: `network`, `timeout`, `forbidden`, `expired` (403/404 on signed URLs), `not-found`, `server`, `rate-limited`, `wrong-type`, `unsupported-url`, `too-large`, `disk`, `cancelled`, `unknown`.
 - **ZIPs**: capped at 500 files / 1 GiB, fetched with a per-file 5-minute timeout and serialized body reads under the byte budget, with progress and cancel. ZIP32 overflow is guarded. A ZIP that exceeds a cap fails with “Too large for ZIP — download individually”.
 - **Message protocol** (`shared/types.ts → Msg`): `scan`, `downloadFocused`, `getShortcut`, `clearHistory`, `download`, `downloadZip`, `cancel`, `cancelAll`, `jobUpdate`. Every receiver validates messages with `isMsg()`, and the worker re-checks policy on every request. Popup state comes from `chrome.storage.onChanged`.
-- **In-page button**: a single `<resource-saver-overlay>` host with a **closed** shadow root and inline `!important` styles, so page CSS can't hide or restyle it. Only the button takes pointer events. Hit-testing uses `elementsFromPoint` and pierces open shadow roots; page DOM is never modified. Positioning is event-driven (`scroll`, `resize`, `ResizeObserver`, `MutationObserver`, plus a 250 ms fallback check), with `rAF` only while the target moves. SPA navigations reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
+- **In-page button**: a single `<tasbir-overlay>` host with a **closed** shadow root and inline `!important` styles, so page CSS can't hide or restyle it. Only the button takes pointer events. Hit-testing uses `elementsFromPoint` and pierces open shadow roots; page DOM is never modified. Positioning is event-driven (`scroll`, `resize`, `ResizeObserver`, `MutationObserver`, plus a 250 ms fallback check), with `rAF` only while the target moves. SPA navigations reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
 
 ## Permissions
 
@@ -70,7 +70,7 @@ There are no `tabs`, `cookies` or `webRequest` permissions, and no remote code. 
 
 ## Restriction policy
 
-Resource Saver downloads only what the page publicly links or embeds, at the URLs the page itself declares. It does not bypass logins, paywalls, DRM, expiring links or other access controls.
+Tasbir downloads only what the page publicly links or embeds, at the URLs the page itself declares. It does not bypass logins, paywalls, DRM, expiring links or other access controls.
 
 ## Known limits
 

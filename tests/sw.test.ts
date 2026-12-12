@@ -165,6 +165,34 @@ describe('download queue', () => {
   })
 })
 
+describe('Google original size', () => {
+  const thumb = 'https://lh3.googleusercontent.com/abc123=w200-h190-p-rw'
+
+  it('downloads the original but keeps tracking the URL the page showed', async () => {
+    await sw.enqueue([req(1, { url: thumb })], 'popup')
+    await flush()
+    expect(c.downloads.download.mock.calls[0]![0]).toMatchObject({ url: 'https://lh3.googleusercontent.com/abc123=s0' })
+    expect((await jobs())[0]).toMatchObject({ url: thumb, src: 'https://lh3.googleusercontent.com/abc123=s0' })
+    await finishDownload(1, 'complete')
+    expect((await history())[0]).toMatchObject({ url: thumb, state: 'done' })
+  })
+
+  it('downloads the shown size when the setting is off', async () => {
+    await c.storage.sync.set({ settings: { googleOriginal: false } })
+    await sw.enqueue([req(1, { url: thumb })], 'popup')
+    await flush()
+    expect(c.downloads.download.mock.calls[0]![0]).toMatchObject({ url: thumb })
+  })
+
+  it('packs the original into a ZIP', async () => {
+    c.runtime.sendMessage.mockImplementation((async () => ({ ok: false, failed: [], error: 'not-found', remaining: 0 })) as never)
+    await sw.enqueueZip([req(1, { url: thumb }), req(2)], 'Album.zip')
+    const pack = (c.runtime.sendMessage.mock.calls as unknown[][]).find(([m]) => (m as { type?: string }).type === 'packZip')
+    expect((pack![0] as { items: DownloadRequest[] }).items.map((i) => i.url))
+      .toEqual(['https://lh3.googleusercontent.com/abc123=s0', 'https://example.com/img/2.jpg'])
+  })
+})
+
 describe('filename and MIME check', () => {
   const determine = async (item: Partial<chrome.downloads.DownloadItem>) => {
     const suggest = vi.fn()
@@ -302,7 +330,7 @@ describe('runtime messages and commands', () => {
     await sw.enqueueZip([req(1), req(2)], 'Reddit Pics')
     await flush()
     expect(c.offscreen.createDocument).toHaveBeenCalledTimes(1)
-    expect(c.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ url: 'blob:chrome-extension://ext/abc' }))
+    expect(c.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ url: 'blob:chrome-extension://ext/abc', filename: 'Albums/Reddit Pics.zip' }))
 
     // Chrome suggests a random UUID for blob: URLs; chooseFilename must keep our archive name + folder.
     const suggest = vi.fn()
@@ -343,8 +371,8 @@ describe('runtime messages and commands', () => {
     onMessage!({ type: 'downloadZip', archiveName: 'Album.zip', items: [req(1), req(2)] }, popupSender, r1)
     onMessage!({ type: 'downloadZip', archiveName: 'Album.zip', items: [req(1), req(2)] }, popupSender, r2)
     await flush()
-    expect(r1).toHaveBeenCalledWith(true)
-    expect(r2).toHaveBeenCalledWith(true)
+    expect(r1).toHaveBeenCalledWith(expect.any(String)) // the new job's id
+    expect(r2).toHaveBeenCalledWith(true) // already packing
     // Duplicate click for the same pageUrl must only invoke packZip once.
     const packCalls = (c.runtime.sendMessage.mock.calls as unknown[][]).filter(
       ([m]) => typeof m === 'object' && m !== null && (m as { type?: string }).type === 'packZip',
@@ -550,7 +578,7 @@ describe('runtime messages and commands', () => {
     expect(c.notifications.create).toHaveBeenCalledTimes(1)
     expect(c.notifications.create).toHaveBeenCalledWith(expect.objectContaining({
       type: 'basic',
-      title: 'Resource Saver finished',
+      title: 'Tasbir finished',
       message: '2 of 2 saved.',
     }))
   })
@@ -574,7 +602,7 @@ describe('runtime messages and commands', () => {
     await finishDownload(2, 'interrupted', 'SERVER_FORBIDDEN')
     await flush()
     expect(c.notifications.create).toHaveBeenCalledWith(expect.objectContaining({
-      title: 'Resource Saver finished with errors',
+      title: 'Tasbir finished with errors',
       message: '1 of 2 saved, 1 failed.',
     }))
 
@@ -617,5 +645,71 @@ describe('runtime messages and commands', () => {
     expect(h.find((j) => j.id === 'z2')).toMatchObject({ state: 'failed', error: 'cancelled', url: '' })
     // The offscreen page may still be packing z1 for the dead worker; nothing else needs it, so it is closed.
     expect(c.offscreen.closeDocument).toHaveBeenCalled()
+  })
+
+  it('retries packZip once if the offscreen document closed right before sendMessage, and closes offscreen when download completes immediately', async () => {
+    let packAttempts = 0
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      const m = msg as { target?: string; type?: string }
+      if (m.target === 'offscreen' && m.type === 'packZip') {
+        if (++packAttempts === 1) throw new Error('Could not establish connection. Receiving end does not exist.')
+        return { ok: true, blobUrl: 'blob:chrome-extension://ext/retry', size: 128, failed: [] }
+      }
+      if (m.target === 'offscreen' && m.type === 'revokeBlob') return { remaining: 0 }
+      return true
+    }) as never)
+    c.downloads.download.mockImplementationOnce(async ({ url }: { url: string }) => {
+      c.downloads._items.set(88, { id: 88, url, filename: 'Retry.zip', mime: 'application/zip', state: 'complete', fileSize: 128 } as unknown as chrome.downloads.DownloadItem)
+      void sw.onChanged({ id: 88, state: { current: 'complete' } } as chrome.downloads.DownloadDelta)
+      return 88
+    })
+
+    await sw.enqueueZip([req(1), req(2)], 'Retry')
+    await flush()
+    expect(packAttempts).toBe(2)
+    expect(c.offscreen.createDocument).toHaveBeenCalledTimes(2)
+    expect(c.offscreen.closeDocument).toHaveBeenCalledTimes(1)
+    expect((await history())[0]).toMatchObject({ filename: 'Retry.zip', state: 'done', downloadId: 88 })
+  })
+
+  it('does not retry mid-pack port closes, maps ZIP download start errors, and releases blobs when immediately erased', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    // Mid-pack port close (e.g. OOM crash) must fail once rather than re-running the whole pack.
+    let midPackAttempts = 0
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      const m = msg as { target?: string; type?: string }
+      if (m.target === 'offscreen' && m.type === 'packZip') {
+        midPackAttempts++
+        throw new Error('The message port closed before a response was received.')
+      }
+      return true
+    }) as never)
+    await sw.enqueueZip([req(1), req(2)], 'Crash')
+    await flush()
+    expect(midPackAttempts).toBe(1)
+    expect((await history())[0]).toMatchObject({ filename: 'Crash.zip', state: 'failed', error: 'unknown' })
+
+    // Download start rejection maps the error and revokes the blob.
+    c.runtime.sendMessage.mockImplementation((async (msg: unknown) => {
+      const m = msg as { target?: string; type?: string }
+      if (m.target === 'offscreen' && m.type === 'packZip') {
+        return { ok: true, blobUrl: 'blob:chrome-extension://ext/fail-dl', size: 64, failed: [] }
+      }
+      if (m.target === 'offscreen' && m.type === 'revokeBlob') return { remaining: 0 }
+      return true
+    }) as never)
+    c.downloads.download.mockRejectedValueOnce(new Error('FILE_NO_SPACE'))
+    await sw.enqueueZip([req(1), req(2)], 'NoSpace')
+    await flush()
+    expect((await history())[0]).toMatchObject({ filename: 'NoSpace.zip', state: 'failed', error: 'disk' })
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/fail-dl' })
+
+    // Immediately erased ZIP download marks the job cancelled and revokes the blob.
+    c.downloads.download.mockImplementationOnce(async () => 91)
+    await sw.enqueueZip([req(1), req(2)], 'ErasedFast')
+    await flush()
+    expect((await history())[0]).toMatchObject({ filename: 'ErasedFast.zip', state: 'failed', error: 'cancelled' })
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/fail-dl' })
   })
 })

@@ -220,7 +220,7 @@ describe('overlay button', () => {
 
     // Hovering our own overlay host returns early without querying underlying shadow roots.
     shadowHit.mockClear()
-    await hover([document.querySelector('resource-saver-overlay')!, wc])
+    await hover([document.querySelector('tasbir-overlay')!, wc])
     expect(shadowHit).not.toHaveBeenCalled()
 
     // Keyboard focus inside an open Shadow DOM still targets the inner link/image via composedPath().
@@ -258,7 +258,7 @@ describe('overlay button', () => {
   it('stays put while the pointer is over the button itself', async () => {
     const button = root.querySelector('button')!
     await hover([img('/big.jpg')])
-    await hover([document.querySelector('resource-saver-overlay')!])
+    await hover([document.querySelector('tasbir-overlay')!])
     expect(button.hidden).toBe(false)
     await flush(1)
   })
@@ -354,7 +354,7 @@ describe('overlay regressions', () => {
     document.elementsFromPoint = () => [i]
     document.dispatchEvent(new MouseEvent('pointermove', { clientX: 50, clientY: 50 }))
     await new Promise((r) => requestAnimationFrame(r))
-    const host = document.querySelector('resource-saver-overlay')!
+    const host = document.querySelector('tasbir-overlay')!
     document.documentElement.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: host }))
     expect(button.hidden).toBe(false)
     document.documentElement.dispatchEvent(new MouseEvent('pointerleave', { relatedTarget: null }))

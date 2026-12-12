@@ -9,12 +9,12 @@ function deepActiveElement(doc: Document): Element | null {
 }
 
 // Declared for all sites in the manifest, and re-injected by the popup/shortcut on pages opened before install; run once per page.
-const w = window as { __resourceSaver?: boolean; __resourceSaverScan?: (minSize: number) => ScanResult }
+const w = window as { __tasbir?: boolean; __tasbirScan?: (minSize: number) => ScanResult }
 // The popup's chrome.scripting.executeScript call runs in this same isolated world, so it can call this per frame.
 // Iframes get a smaller inline-data budget so a page full of frames can't send N full budgets to the popup.
-w.__resourceSaverScan = (minSize) => scan(document, minSize, window === top ? MAX_SCAN_DATA_BYTES : MAX_SCAN_DATA_BYTES / 8)
-if (!w.__resourceSaver) {
-  w.__resourceSaver = true
+w.__tasbirScan = (minSize) => scan(document, minSize, window === top ? MAX_SCAN_DATA_BYTES : MAX_SCAN_DATA_BYTES / 8)
+if (!w.__tasbir) {
+  w.__tasbir = true
   let overlay: Overlay | null = null
 
   const sync = async () => {

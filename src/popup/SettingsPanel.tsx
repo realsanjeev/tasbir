@@ -219,6 +219,17 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
         </label>
       </div>
 
+      <div className="field check">
+        <label>
+          <input
+            type="checkbox"
+            checked={settings.googleOriginal}
+            onChange={(e) => persist(save({ googleOriginal: e.target.checked }))}
+          />
+          Save Google images (Photos, Drive, Blogger) at original size
+        </label>
+      </div>
+
       <div className="field">
         <label>
           Save into subfolder of Downloads

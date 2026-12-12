@@ -558,7 +558,7 @@ const documents: Detector = (ctx) => {
       if (!abs) continue
       if (IMAGE_EXT.test(pathOf(abs))) {
         if (!a.querySelector('img')) out.push({ url: abs, kind: 'image' })
-      } else add(href, a.hasAttribute('download') || isDocMime(a.getAttribute('type')), true)
+      } else add(href, DOC_EXT.test(a.getAttribute('download') ?? '') || isDocMime(a.getAttribute('type')), true) // a bare `download` can be any file (.exe, .zip): not enough
     }
   }
   // Standard publication metadata (arXiv, journal platforms, Digital Commons, etc.).

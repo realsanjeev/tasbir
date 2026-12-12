@@ -288,4 +288,20 @@ describe('offscreen packZip', () => {
     await flush()
     expect(respond).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: 'cancelled' }))
   })
+
+  it('retries with credentials: omit when credentialed fetch throws a TypeError', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:chrome-extension://ext/fallback')
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.credentials === 'include') throw new TypeError('Failed to fetch')
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { packZip } = await import('../src/offscreen/offscreen')
+    const res = await packZip([item('cdn.png')])
+    expect(res).toMatchObject({ ok: true, blobUrl: 'blob:chrome-extension://ext/fallback', failed: [] })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ credentials: 'include' })
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ credentials: 'omit' })
+  })
 })

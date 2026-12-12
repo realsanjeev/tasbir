@@ -1,6 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Resource Saver",
+  "name": "Tasbir – Image & Document Downloader",
+  "short_name": "Tasbir",
   "version": "0.1.0",
   "description": "Find and download images and public documents on the page you're viewing.",
   "minimum_chrome_version": "123",
@@ -17,7 +18,7 @@
     },
     "_execute_action": {
       "suggested_key": { "default": "Alt+Shift+R" },
-      "description": "Open Resource Saver"
+      "description": "Open Tasbir"
     }
   }
 }

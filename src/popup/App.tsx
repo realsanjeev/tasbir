@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { DEFAULT_SETTINGS, MAX_ZIP_FILES, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
+import { DEFAULT_SETTINGS, ERROR_TEXT, MAX_ZIP_FILES, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
 import { DOC_EXT, archiveFilename } from '../shared/url'
 import { fileType, formatBytes, hostOf } from './format'
 import { HistoryPanel } from './HistoryPanel'
-import { targetTabId, useStored } from './hooks'
+import { showDownload, targetTabId, useStored } from './hooks'
 import { Row } from './ResourceRow'
 import { mergeScans } from './scan'
 import { SettingsPanel, type SettingsSave } from './SettingsPanel'
@@ -25,7 +25,7 @@ const SORT_OPTIONS: [SortKey, string][] = [
 ]
 
 /**
- * Scan every frame, top frame first. Content scripts expose `__resourceSaverScan` in their isolated
+ * Scan every frame, top frame first. Content scripts expose `__tasbirScan` in their isolated
  * world, which is the same world `chrome.scripting.executeScript` uses, so one call per frame returns
  * each frame's result. A restricted frame (or an old Chrome build) falls back to the top frame.
  */
@@ -39,8 +39,8 @@ async function scanTab(tabId: number): Promise<ScanResult> {
     const results = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
       func: (minSize: number) => {
-        const w = globalThis as typeof globalThis & { __resourceSaverScan?: (minSize: number) => unknown }
-        return w.__resourceSaverScan?.(minSize) ?? null
+        const w = globalThis as typeof globalThis & { __tasbirScan?: (minSize: number) => unknown }
+        return w.__tasbirScan?.(minSize) ?? null
       },
       args: [POPUP_MIN_SIZE],
     })
@@ -89,6 +89,9 @@ export function App() {
   const [progress, setProgress] = useState<Record<number, [number, number]>>({})
   const [packingZip, setPackingZip] = useState(false)
   const packingZipRef = useRef(false)
+  const [zipError, setZipError] = useState<string | null>(null)
+  /** Id of the ZIP job this popup started; its history entry drives the Saved/failed banner. */
+  const [zipWatch, setZipWatch] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const scanSeq = useRef(0)
   const probedUrls = useRef<Set<string>>(new Set())
@@ -130,6 +133,8 @@ export function App() {
       setHideSmall(false)
       setTypeFilter(null)
       setQuery('')
+      setZipError(null)
+      setZipWatch(null)
       probedUrls.current.clear()
       setSizes({})
       setDims({})
@@ -258,13 +263,32 @@ export function App() {
     setPackingZip(false)
   }, [jobs, history])
 
+  const activeZip = useMemo(() => jobs.find((j) => j.url.startsWith('zip:') || j.url.startsWith('blob:')), [jobs])
+  const finishedZip = useMemo(() => (zipWatch && !activeZip ? history.find((j) => j.id === zipWatch) : undefined), [zipWatch, activeZip, history])
+
+  const zipFail = (text: string) => {
+    setZipError(text)
+    setAnnouncement(text)
+  }
+
+  const dismissZipNotice = () => {
+    setZipError(null)
+    setZipWatch(null)
+  }
+
+  const showZipFile = async (j: Job) => {
+    if (j.downloadId === undefined) return
+    const result = await showDownload(j.downloadId)
+    if (result !== 'ok') zipFail(result === 'missing' ? `${j.filename}: File was moved or deleted` : `${j.filename}: Couldn’t open file location`)
+  }
+
   const downloadZip = useCallback((items: Resource[]) => {
     if (!pageUrl || packingZipRef.current) return
     // Skip anything already queued/downloading so a ZIP click cannot duplicate work.
     const fresh = items.filter((r) => !inFlightUrls.has(r.url))
     if (!fresh.length) return
     if (fresh.length > MAX_ZIP_FILES) {
-      setAnnouncement(`Too many items for one ZIP (max ${MAX_ZIP_FILES}). Turn off ZIP bundling or select fewer.`)
+      zipFail(`Too many items for one ZIP (max ${MAX_ZIP_FILES}). Turn off ZIP bundling or select fewer.`)
       return
     }
     // One remaining item is cheaper as a normal download (and avoids a pointless archive).
@@ -274,19 +298,23 @@ export function App() {
     }
     packingZipRef.current = true
     setPackingZip(true)
+    setZipError(null)
+    setZipWatch(null)
     const archiveName = archiveFilename(pageTitle, pageUrl)
     const msg: Msg = {
       type: 'downloadZip',
       archiveName,
       items: fresh.map((r) => ({ url: r.url, kind: r.kind, filename: r.filename, pageUrl })),
     }
-    void chrome.runtime.sendMessage(msg).catch(() => false).then((ok) => {
-      if (ok === true) {
+    // The worker answers with the new job's id, or true when a ZIP for this page is already packing.
+    void chrome.runtime.sendMessage(msg).catch(() => false).then((res: unknown) => {
+      if (typeof res === 'string' || res === true) {
+        if (typeof res === 'string') setZipWatch(res)
         setAnnouncement(`Packing ${fresh.length} items into ${archiveName}.`)
       } else {
         packingZipRef.current = false
         setPackingZip(false)
-        setAnnouncement(`Couldn’t pack ${archiveName}.`)
+        zipFail(`Couldn’t start packing ${archiveName}.`)
       }
     })
   }, [download, inFlightUrls, pageTitle, pageUrl])
@@ -363,7 +391,7 @@ export function App() {
   const bulkTargets = shownSelected.length ? shownSelected : shown
   const bulkActionable = useMemo(() => bulkTargets.filter((r) => !inFlightUrls.has(r.url)), [bulkTargets, inFlightUrls])
   const zipMode = settings.zipBulk && bulkTargets.length > 1
-  const zipBusy = packingZip || jobs.some((j) => j.url.startsWith('zip:') || j.url.startsWith('blob:'))
+  const zipBusy = packingZip || activeZip !== undefined
   const activeCount = jobs.length
 
   useEffect(() => {
@@ -413,7 +441,7 @@ export function App() {
   return (
     <main>
       <header>
-        <h1>Resource Saver</h1>
+        <h1>Tasbir</h1>
         <button type="button" className="ghost" disabled={scanning} aria-busy={scanning} onClick={() => void rescan()}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </button>
@@ -529,6 +557,55 @@ export function App() {
                 </select>
               </div>
             )}
+
+            {zipError ? (
+              <div className="notice error zip-banner" role="alert">
+                <span className="zip-banner-text">{zipError}</span>
+                <button type="button" className="link-btn" onClick={dismissZipNotice}>Dismiss</button>
+              </div>
+            ) : activeZip ? (
+              <div className="notice info zip-banner" role="status">
+                <span className="zip-banner-text">
+                  {activeZip.url.startsWith('zip:')
+                    ? activeZip.zipProgress
+                      ? `Packing ${activeZip.filename}… ${activeZip.zipProgress.done}/${activeZip.zipProgress.total}`
+                      : `Packing ${activeZip.filename}…`
+                    : `Saving ${activeZip.filename}…`}
+                </span>
+                {activeZip.url.startsWith('zip:') && activeZip.zipProgress && activeZip.zipProgress.total > 0 && (
+                  <progress max={activeZip.zipProgress.total} value={activeZip.zipProgress.done} aria-label="ZIP packing progress" />
+                )}
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => void chrome.runtime.sendMessage({ type: 'cancel', id: activeZip.id } satisfies Msg).catch(() => {})}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : finishedZip ? (
+              <div
+                className={`notice ${finishedZip.state === 'done' ? 'ok' : 'error'} zip-banner`}
+                role={finishedZip.state === 'done' ? 'status' : 'alert'}
+              >
+                <span className="zip-banner-text">
+                  {finishedZip.state === 'done'
+                    ? `Saved ${finishedZip.filename}`
+                    : `${finishedZip.filename}: ${ERROR_TEXT[finishedZip.error ?? 'unknown']}`}
+                </span>
+                <div className="zip-banner-actions">
+                  {finishedZip.state === 'done' && finishedZip.downloadId !== undefined && (
+                    <button type="button" className="link-btn" onClick={() => void showZipFile(finishedZip)}>
+                      Show
+                    </button>
+                  )}
+                  {finishedZip.state === 'failed' && (
+                    <button type="button" className="link-btn" onClick={() => switchView('history')}>History</button>
+                  )}
+                  <button type="button" className="link-btn" onClick={dismissZipNotice}>Dismiss</button>
+                </div>
+              </div>
+            ) : null}
 
             {shown.length ? (
               <>

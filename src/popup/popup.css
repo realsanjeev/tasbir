@@ -16,6 +16,8 @@
   --accent-text: light-dark(#2563eb, #60a5fa);
   --accent-fg: #ffffff;
   --ok: light-dark(#15803d, #4ade80);
+  --ok-bg: light-dark(#f0fdf4, #052e16);
+  --ok-line: light-dark(#16a34a, #4ade80);
   --bad: light-dark(#b91c1c, #f87171);
   --bad-bg: light-dark(#fef2f2, #450a0a);
   --bad-line: light-dark(#dc2626, #f87171);
@@ -140,6 +142,11 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
 
 .notice.error { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); border-radius: 8px; padding: 8px 10px; margin: 4px 0 6px; flex: none; }
 .notice.info { background: var(--soft); color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 4px 0 6px; flex: none; font-size: 12px; }
+.notice.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-line); border-radius: 8px; margin: 4px 0 6px; flex: none; }
+.zip-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; padding: 6px 10px; }
+.zip-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.zip-banner progress { width: 70px; height: 6px; flex: none; }
+.zip-banner-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
 .site-footer {
   margin-block: 6px 0;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ERROR_TEXT, type Job, type Msg } from '../shared/types'
 import { hostOf } from './format'
+import { showDownload } from './hooks'
 import { JobStatus } from './JobStatus'
 import { Thumb } from './ResourceRow'
 
@@ -125,22 +126,17 @@ export function HistoryPanel({
 
   const showFile = async (j: Job) => {
     if (j.downloadId === undefined) return
-    try {
-      const found = await chrome.downloads.search({ id: j.downloadId })
-      if (found.length === 0 || found[0]?.exists === false) {
-        setShowError((prev) => ({ ...prev, [j.id]: 'File was moved or deleted' }))
-        onAnnounce(`${j.filename} was moved or deleted.`)
-        return
-      }
-      chrome.downloads.show(j.downloadId)
+    const result = await showDownload(j.downloadId)
+    if (result === 'ok') {
       setShowError((prev) => {
         const { [j.id]: _, ...rest } = prev
         return rest
       })
-    } catch {
-      setShowError((prev) => ({ ...prev, [j.id]: 'Couldn’t open file location' }))
-      onAnnounce(`Couldn’t open location for ${j.filename}.`)
+      return
     }
+    const text = result === 'missing' ? 'File was moved or deleted' : 'Couldn’t open file location'
+    setShowError((prev) => ({ ...prev, [j.id]: text }))
+    onAnnounce(result === 'missing' ? `${j.filename} was moved or deleted.` : `Couldn’t open location for ${j.filename}.`)
   }
 
   const clearHistory = () => {

@@ -166,7 +166,7 @@ export function startOverlay(initial: Settings) {
   const ac = new AbortController()
   const on = { signal: ac.signal, capture: true, passive: true } as const
 
-  const host = document.createElement('resource-saver-overlay')
+  const host = document.createElement('tasbir-overlay')
   for (const [k, v] of HOST_STYLE) host.style.setProperty(k, v, 'important')
   const root = host.attachShadow({ mode: 'closed' })
   const sheet = new CSSStyleSheet()

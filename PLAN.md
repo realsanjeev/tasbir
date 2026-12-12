@@ -1,4 +1,4 @@
-# Resource Saver — functionality hardening plan
+# Tasbir — functionality hardening plan
 
 **Scope:** app behavior only. Store listing, privacy policy, screenshots and dashboard paperwork are a separate track.
 **Baseline:** 2026-12-11 — `typecheck`, `lint`, 96 unit tests and 11 e2e tests pass.
@@ -179,7 +179,7 @@ Estimates assume manual review of each change. Phases 1/2 and 3/4 can overlap if
 
 **Goal:** users can trigger the app naturally and know when work finishes.
 
-- [x] Context menus: image → download; link → download when image/doc; page → open Resource Saver. Rebuilt on install/startup; unknown link types are ignored.
+- [x] Context menus: image → download; link → download when image/doc; page → open Tasbir. Rebuilt on install/startup; unknown link types are ignored.
 - [x] Badge: active queue count, “99+” above 99, cleared at zero; synced from every queue write and reconcile.
 - [x] Notifications: one summary per batch (“X of Y saved, Z failed”), skipped when the popup is open, setting toggle, `notifications` permission.
 - [x] `_execute_action` command with suggested `Alt+Shift+R` to open the popup.

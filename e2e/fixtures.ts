@@ -59,7 +59,7 @@ export async function buttonPoint(page: Page, selector: string) {
 
 /** The overlay root is a closed shadow root, so detect our button by hit-testing: our host is what's on top. */
 export async function overlayAt(page: Page, p: { x: number; y: number }) {
-  return page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName === 'RESOURCE-SAVER-OVERLAY', p)
+  return page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName === 'TASBIR-OVERLAY', p)
 }
 
 export async function openPopup(context: BrowserContext, sw: Worker, pageUrl: string) {

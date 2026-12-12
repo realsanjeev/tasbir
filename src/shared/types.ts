@@ -69,6 +69,8 @@ export interface Job extends DownloadRequest {
   bytes?: number
   /** ZIP packing progress while the archive is still being fetched. */
   zipProgress?: ZipProgressState
+  /** The URL actually downloaded when it differs from `url` (e.g. a Google image at original size); `url` stays what the page showed. */
+  src?: string
 }
 
 export interface ZipProgressState {
@@ -97,6 +99,8 @@ export interface Settings {
   notify: boolean
   /** How many direct downloads may run at once (1–6). */
   concurrency: number
+  /** Download Google-hosted images (Photos, Blogger, Drive thumbnails) at original size instead of the size shown. */
+  googleOriginal: boolean
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -107,6 +111,7 @@ export const DEFAULT_SETTINGS: Settings = {
   zipBulk: true,
   notify: true,
   concurrency: 3,
+  googleOriginal: true,
 }
 
 /**

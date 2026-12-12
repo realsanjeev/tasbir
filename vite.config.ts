@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => ({
       ? {
           target: 'chrome123',
           emptyOutDir: false,
-          lib: { entry: 'src/content/index.ts', formats: ['iife'], name: 'resourceSaver', fileName: () => 'content.js' },
+          lib: { entry: 'src/content/index.ts', formats: ['iife'], name: 'tasbir', fileName: () => 'content.js' },
         }
       : {
           target: 'chrome123',

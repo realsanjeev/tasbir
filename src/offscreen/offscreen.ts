@@ -63,11 +63,15 @@ async function fetchOne(item: DownloadRequest, ctx: PackContext): Promise<ItemOu
   if (err) return { ok: false, item, error: err }
   if (ctx.signal.aborted) return { ok: false, item, error: 'cancelled' }
   try {
-    const res = await fetch(item.url, {
-      credentials: 'include',
-      referrerPolicy: 'no-referrer',
-      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
-    })
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
+    let res: Response
+    try {
+      res = await fetch(item.url, { credentials: 'include', referrerPolicy: 'no-referrer', signal })
+    } catch (e) {
+      if (ctx.signal.aborted || e instanceof DOMException) throw e
+      // Retry without credentials: succeeds on public CORS CDNs even when host permissions are restricted.
+      res = await fetch(item.url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal })
+    }
     if (!res.ok) return { ok: false, item, error: mapHttpStatus(res.status, item.url) }
     const mime = res.headers.get('content-type') ?? undefined
     const cdName = parseContentDisposition(res.headers.get('content-disposition')) ?? ''

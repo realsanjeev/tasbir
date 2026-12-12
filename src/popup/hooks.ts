@@ -33,3 +33,15 @@ export async function targetTabId(): Promise<number | undefined> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   return tab?.id
 }
+
+/** Reveal a completed download in the OS file manager, reporting missing files or API errors. */
+export async function showDownload(downloadId: number): Promise<'ok' | 'missing' | 'error'> {
+  try {
+    const found = await chrome.downloads.search({ id: downloadId })
+    if (found.length === 0 || found[0]?.exists === false) return 'missing'
+    chrome.downloads.show(downloadId)
+    return 'ok'
+  } catch {
+    return 'error'
+  }
+}

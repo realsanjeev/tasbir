@@ -1,5 +1,5 @@
 {
-  "name": "resource-saver",
+  "name": "tasbir",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "lint": "oxlint --deny-warnings src tests e2e",
     "test": "vitest run",
     "e2e": "npm run build && playwright test",
-    "zip": "npm run build && cd dist && zip -qr ../resource-saver.zip ."
+    "zip": "npm run build && cd dist && zip -qr ../tasbir.zip ."
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

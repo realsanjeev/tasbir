@@ -268,7 +268,7 @@ describe('image detectors', () => {
 
   it('downloads a focused Shadow DOM image via downloadFocused when the overlay is disabled', async () => {
     vi.resetModules()
-    delete (window as { __resourceSaver?: boolean }).__resourceSaver
+    delete (window as { __tasbir?: boolean }).__tasbir
     const c = installChrome()
     await c.storage.sync.set({ settings: { overlay: false } })
     document.documentElement.innerHTML = '<head><title>ShadowFocus</title></head><body><div id="host"></div></body>'

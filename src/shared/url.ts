@@ -137,6 +137,28 @@ export function isSignedUrl(url: string): boolean {
   return /[?&](x-amz-expires|x-amz-signature|x-goog-expires|x-goog-signature|expires|exp|sig|signature|token|se|oh|oe)=/i.test(url)
 }
 
+const GOOGLE_IMAGE_HOST = /(?:^|\.)(?:googleusercontent\.com|ggpht\.com)$/i
+/** Google's size spec after `=` in the last path segment, e.g. `=w200-h190-p-k-rw` or `=s96-c`. */
+const GOOGLE_SIZE_SPEC = /=[whs]\d+(?:-[a-z0-9]+)*$/i
+
+/**
+ * Google image servers (Photos, Blogger, Drive thumbnails) resize by a path suffix; `=s0` asks for the
+ * original size and format (no crop, no WebP). Other URLs, and Google URLs without a size spec, are returned as-is.
+ */
+export function googleOriginalUrl(url: string): string {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return url
+  }
+  const google = GOOGLE_IMAGE_HOST.test(u.hostname) || (u.hostname === 'drive.google.com' && u.pathname.includes('/drive-usercontent/'))
+  if (!google || !GOOGLE_SIZE_SPEC.test(u.pathname)) return url
+  u.pathname = u.pathname.replace(GOOGLE_SIZE_SPEC, '=s0')
+  u.searchParams.delete('auditContext') // `auditContext=thumbnail`
+  return u.href
+}
+
 /** Policy check the service worker runs on every request, whatever the sender claims. */
 export function policyError(url: string): DownloadError | null {
   if (url.length > MAX_URL_LENGTH) return 'unsupported-url'

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_RESOURCES, MAX_URL_LENGTH, isMsg } from '../src/shared/types'
 import {
-  archiveFilename, ensureExt, filenameFromUrl, isSignedUrl, mapHttpStatus, mapInterrupt, mimeMatches, normalizeUrl,
+  archiveFilename, ensureExt, filenameFromUrl, googleOriginalUrl, isSignedUrl, mapHttpStatus, mapInterrupt, mimeMatches, normalizeUrl,
   parseContentDisposition, parseSrcset, pickFilename, policyError, sanitizeFilename, sanitizeFolder,
 } from '../src/shared/url'
 import { compareImageQuality, parseImageVariant } from '../src/shared/variants'
@@ -333,5 +333,26 @@ describe('image variant canonicalization and quality ranking', () => {
     expect(compareImageQuality(orig, large)).toBeGreaterThan(0)
     expect(compareImageQuality(large, w1000)).toBeGreaterThan(0)
     expect(compareImageQuality(orig, w1000)).toBeGreaterThan(0)
+  })
+})
+
+describe('googleOriginalUrl', () => {
+  it('asks Google image servers for the original size', () => {
+    expect(googleOriginalUrl('https://drive.google.com/u/0/drive-usercontent/FILEID=w200-h190-p-k-rw-v1-nu-iv3?auditContext=thumbnail'))
+      .toBe('https://drive.google.com/u/0/drive-usercontent/FILEID=s0')
+    expect(googleOriginalUrl('https://lh3.googleusercontent.com/a/abc123=s96-c')).toBe('https://lh3.googleusercontent.com/a/abc123=s0')
+    expect(googleOriginalUrl('https://blogger.googleusercontent.com/img/b/xyz=w640-h400?authuser=1'))
+      .toBe('https://blogger.googleusercontent.com/img/b/xyz=s0?authuser=1')
+    expect(googleOriginalUrl('https://yt3.ggpht.com/abc=s88-c-k-c0x00ffffff-no-rj')).toBe('https://yt3.ggpht.com/abc=s0')
+  })
+
+  it('leaves other URLs alone', () => {
+    for (const url of [
+      'https://lh3.googleusercontent.com/abc123=s0', // already original
+      'https://lh3.googleusercontent.com/abc123', // no size spec
+      'https://drive.google.com/file/d/abc/view=w200', // not a drive-usercontent image
+      'https://example.com/photo=w200-h100', // not Google
+      'not a url',
+    ]) expect(googleOriginalUrl(url)).toBe(url)
   })
 })

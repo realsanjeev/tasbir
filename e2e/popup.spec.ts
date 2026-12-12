@@ -23,7 +23,7 @@ test('welcome page explains the extension', async ({ context, sw }) => {
   const id = new URL(sw.url()).host
   const page = await context.newPage()
   await page.goto(`chrome-extension://${id}/welcome.html`)
-  await expect(page.getByRole('heading', { name: 'Resource Saver is ready' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Tasbir is ready' })).toBeVisible()
   await expect(page.getByText(/Nothing is sent to a server/i)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Got it' })).toBeVisible()
 })
