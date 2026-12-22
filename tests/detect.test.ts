@@ -390,3 +390,31 @@ describe('document detectors', () => {
   })
 })
 
+
+describe('Google Drive folders', () => {
+  const label = (id: string, name: string) => `<div data-id="${id}" data-tooltip="${name} Image">${name}</div>`
+  const thumb = (id: string) => `<img width="200" height="190" src="https://drive.google.com/u/0/drive-usercontent/${id}=w200-h190-p-k?auditContext=thumbnail">`
+
+  it('lists images and documents by name in list and grid view, without their thumbnails', () => {
+    vi.spyOn(document, 'URL', 'get').mockReturnValue('https://drive.google.com/drive/u/1/folders/abc')
+    document.documentElement.innerHTML = `<body>
+      <div data-id="folder" data-tooltip="MEDIA KIT" aria-label="MEDIA KIT"></div>
+      ${label('sub', 'Logos')} ${label('zip', 'setup.exe')}
+      ${label('img_1', 'IMG 1.jpg')} ${thumb('img_1')}
+      ${label('pdf-1', 'Letter.pdf')}
+      ${thumb('noext')}
+    </body>`
+    const res = scan(document, 32).resources
+    expect(res.slice(0, 2)).toEqual([
+      { kind: 'image', filename: 'IMG 1.jpg', url: 'https://drive.google.com/uc?export=download&id=img_1&authuser=1', poster: 'https://drive.google.com/thumbnail?id=img_1&sz=w200' },
+      { kind: 'document', filename: 'Letter.pdf', url: 'https://drive.google.com/uc?export=download&id=pdf-1&authuser=1' },
+    ])
+    expect(res).toHaveLength(3) // a file without an extension still shows up through its thumbnail
+    expect(res[2]!.url).toContain('/noext=')
+  })
+
+  it('ignores the same markup on other sites', () => {
+    document.documentElement.innerHTML = `<body>${label('img_1', 'IMG 1.jpg')}</body>`
+    expect(scan(document, 32).resources).toEqual([])
+  })
+})

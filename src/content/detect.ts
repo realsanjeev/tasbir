@@ -1,5 +1,5 @@
 import { MAX_RESOURCES, MAX_SCAN_DATA_BYTES, type Resource, type ScanResult } from '../shared/types'
-import { DOC_EXT, DOC_IN_URL, IMAGE_EXT, VIDEO_EXT, filenameFromUrl, normalizeUrl, parseSrcset, policyError } from '../shared/url'
+import { DOC_EXT, DOC_IN_URL, IMAGE_EXT, VIDEO_EXT, filenameFromUrl, normalizeUrl, parseSrcset, policyError, sanitizeFilename } from '../shared/url'
 import { compareImageQuality, parseImageVariant, type QualityCandidate } from '../shared/variants'
 
 /** Explicit high-resolution hints, best first. */
@@ -20,6 +20,8 @@ interface Candidate extends Omit<Resource, 'filename'> {
   actualWidth?: number
   actualHeight?: number
   srcsetWidth?: number
+  /** Name shown on the page, when the URL doesn't contain it. */
+  filename?: string
 }
 
 interface ScanContext {
@@ -573,7 +575,38 @@ const documents: Detector = (ctx) => {
   return out
 }
 
-const DETECTORS: Detector[] = [images, elementImages, videos, backgrounds, socialImages, preloadImages, documents]
+/** A Drive grid-view thumbnail, e.g. /u/0/drive-usercontent/<file id>=w200-h190-p-k */
+const DRIVE_THUMB = /^https:\/\/drive\.google\.com\/.*\/drive-usercontent\/([\w-]+)/
+
+/** Drive's own download link; files whose owner disabled downloads are refused there. */
+function driveFileUrl(id: string, pageUrl: string): string {
+  const account = /\/u\/(\d+)\//.exec(pageUrl)?.[1] // set when several Google accounts are signed in
+  return `https://drive.google.com/uc?export=download&id=${id}${account ? `&authuser=${account}` : ''}`
+}
+
+/**
+ * Files in a Google Drive folder. List view has no images or links at all, and grid view only small thumbnails
+ * without names, but in both every file has a label carrying its id and name.
+ * ponytail: goes by the extension in the name; files without one are only found by their grid thumbnail.
+ */
+const driveFiles: Detector = ({ doc }) => {
+  if (!doc.URL.startsWith('https://drive.google.com/')) return []
+  const out: Candidate[] = []
+  for (const el of doc.querySelectorAll<HTMLElement>('[data-id][data-tooltip]')) {
+    const id = el.dataset.id!
+    const filename = el.textContent.trim()
+    const kind = IMAGE_EXT.test(filename) ? 'image' : DOC_EXT.test(filename) ? 'document' : null
+    // Drive can keep the previous folder in the page, hidden.
+    if (!kind || !/^[\w-]+$/.test(id) || el.checkVisibility?.() === false) continue
+    const cand: Candidate = { url: driveFileUrl(id, doc.URL), kind, filename }
+    if (kind === 'image') cand.poster = `https://drive.google.com/thumbnail?id=${id}&sz=w200`
+    out.push(cand)
+  }
+  return out
+}
+
+// driveFiles first: scan() then skips the thumbnails of files it already lists.
+const DETECTORS: Detector[] = [driveFiles, images, elementImages, videos, backgrounds, socialImages, preloadImages, documents]
 
 export function scan(doc: Document, minSize: number, maxDataBytes = MAX_SCAN_DATA_BYTES): ScanResult {
   const page = { url: doc.URL, title: doc.title }
@@ -581,7 +614,11 @@ export function scan(doc: Document, minSize: number, maxDataBytes = MAX_SCAN_DAT
   const byKey = new Map<string, { cand: Candidate; quality?: QualityCandidate }>()
   for (const detect of DETECTORS) {
     for (const c of detect(ctx, minSize)) {
-      if (c.kind === 'image') {
+      const thumbOf = DRIVE_THUMB.exec(c.url)?.[1]
+      if (thumbOf && byKey.has(`file:${driveFileUrl(thumbOf, doc.URL)}`)) continue
+      if (c.filename) {
+        if (byKey.size < MAX_RESOURCES) byKey.set(`file:${c.url}`, { cand: c })
+      } else if (c.kind === 'image') {
         const q = toQuality(c.url, c.actualWidth ?? 0, c.actualHeight ?? 0, c.srcsetWidth ?? 0)
         const key = `img:${q.variant.key}`
         const prev = byKey.get(key)
@@ -620,7 +657,8 @@ export function scan(doc: Document, minSize: number, maxDataBytes = MAX_SCAN_DAT
   let dataBytes = 0
   let skippedData = false
   for (const { cand: c } of byKey.values()) {
-    const name = filenameFromUrl(c.url, `${stem}-${++idx}`)
+    const fallback = `${stem}-${++idx}`
+    const name = c.filename ? sanitizeFilename(c.filename) || fallback : filenameFromUrl(c.url, fallback)
     if (c.url.startsWith('data:')) {
       if (dataBytes + c.url.length > maxDataBytes) {
         skippedData = true

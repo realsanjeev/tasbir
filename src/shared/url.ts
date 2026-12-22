@@ -126,7 +126,7 @@ export function mimeMatches(kind: Kind, mime: string | undefined, nameOrUrl?: st
   const m = mime.split(';')[0]!.trim().toLowerCase()
   if (m === 'text/html' || m.startsWith('application/xhtml')) return false
   if (kind === 'document') return true
-  if (m.startsWith('image/') || m.startsWith('video/') || m === 'application/octet-stream' || m.startsWith('binary/')) return true
+  if (m.startsWith('image/') || m.startsWith('video/') || m === 'application/octet-stream' || m === 'application/binary' || m.startsWith('binary/')) return true
   // Some servers send SVGs as application/xml or text/xml.
   if ((m === 'application/xml' || m === 'text/xml') && nameOrUrl && /\.svg(?:$|[?#])/i.test(nameOrUrl)) return true
   return false
@@ -157,6 +157,17 @@ export function googleOriginalUrl(url: string): string {
   u.pathname = u.pathname.replace(GOOGLE_SIZE_SPEC, '=s0')
   u.searchParams.delete('auditContext') // `auditContext=thumbnail`
   return u.href
+}
+
+/** The URL to actually download for a link the page shows. */
+export function sourceUrl(url: string, googleOriginal: boolean): string {
+  // Dropbox share links open a preview page; dl=1 asks for the file itself.
+  if (/^https:\/\/(?:www\.)?dropbox\.com\/(?:s|sh|scl)\//i.test(url) && URL.canParse(url)) {
+    const u = new URL(url)
+    u.searchParams.set('dl', '1')
+    return u.href
+  }
+  return googleOriginal ? googleOriginalUrl(url) : url
 }
 
 /** Policy check the service worker runs on every request, whatever the sender claims. */

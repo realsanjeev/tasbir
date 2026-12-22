@@ -1,6 +1,6 @@
 import { HISTORY_CAP, getSettings, isMsg, isPageFetch, isZipProgress, type DownloadError, type DownloadRequest, type Job, type Msg, type OffscreenMsg, type OffscreenZipResult, type ZipProgressMsg } from '../shared/types'
 import { fetchViaPage } from '../shared/pageFetch'
-import { DOC_IN_URL, IMAGE_IN_URL, LINK_EXTS, filenameFromUrl, googleOriginalUrl, mapInterrupt, mimeMatches, pickFilename, policyError, sanitizeFilename } from '../shared/url'
+import { DOC_IN_URL, IMAGE_IN_URL, LINK_EXTS, filenameFromUrl, mapInterrupt, mimeMatches, pickFilename, policyError, sanitizeFilename, sourceUrl } from '../shared/url'
 
 // MV3 workers are suspended at will: the queue lives in storage.session, history in storage.local.
 // All read-modify-write of either goes through `serial` so concurrent events can't clobber each other.
@@ -215,7 +215,7 @@ async function packAndDownloadZip(job: Job, items: DownloadRequest[]): Promise<v
       return
     }
     const { googleOriginal } = await getSettings()
-    const res = await sendPackZip(job.id, googleOriginal ? items.map((i) => ({ ...i, url: googleOriginalUrl(i.url) })) : items)
+    const res = await sendPackZip(job.id, items.map((i) => ({ ...i, url: sourceUrl(i.url, googleOriginal) })))
     // A cancelled or too-large pack fails as one job; don't flood history with one row per item.
     const recordItems = !!res && (res.ok || (res.error !== 'too-large' && res.error !== 'cancelled'))
     if (recordItems && res.failed.length) {
@@ -296,7 +296,7 @@ export async function enqueue(items: DownloadRequest[], origin: Job['origin'], t
       // Same URL already in flight for the same requester (popup, or the same tab): skip the duplicate.
       // Another tab still gets its own job, so its in-page button receives updates.
       if (jobs.some((j) => j.url === it.url && j.tabId === tabId)) continue
-      const src = googleOriginal ? googleOriginalUrl(it.url) : it.url
+      const src = sourceUrl(it.url, googleOriginal)
       const job: Job = { ...it, id: crypto.randomUUID(), origin, state: 'queued', time: Date.now(), ...(tabId !== undefined ? { tabId } : {}), ...(src !== it.url ? { src } : {}) }
       const err = policyError(it.url)
       if (err) rejected.push({ ...job, state: 'failed', error: err })

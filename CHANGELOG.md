@@ -15,7 +15,9 @@
 - Toolbar badge with the active queue count.
 - One-per-batch completion notification with a Settings toggle.
 - Right-click menus for images, links and opening the popup.
-- `Alt+Shift+R` suggested shortcut to open the popup.
+- Google Drive folders: images and documents are listed by name in list and grid view and download as the original files.
+- Dropbox share links download the file instead of its preview page.
+- Optional shortcut to open the popup, unset by default so it can’t clash with Chrome’s own.
 - First-run welcome page explaining site access and the save methods.
 - Configurable simultaneous downloads (1–6), settings reset, and clear-per-site-off-list.
 - Windows reserved-name protection and a download path-length budget.

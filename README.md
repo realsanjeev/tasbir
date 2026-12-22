@@ -16,7 +16,7 @@ Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**,
 - **Popup** (toolbar icon): the **Images** and **Documents** tabs list what was detected, with a preview, type, dimensions, size (when the server allows it) and filename. Search and sort by name, type, size or dimensions; copy a link or open a resource in a new tab. Download one item, a selection, or everything, optionally as one `.zip`. **History** keeps the last 200 downloads with text and “Failed only” filters, cancel/retry controls, and retry-all-failed.
 - **In-page image button**: on for every site, including iframes. Hover an image (default ≥100×100 rendered px) and click the button in its corner (configurable). Turn it off for one site from the Images tab, or everywhere in Settings.
 - **Right-click**: download the image under the pointer, download a linked image/document, or open the popup.
-- **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D**. **Alt+Shift+R** opens the popup. Both are changeable at `chrome://extensions/shortcuts`.
+- **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D**. Change it, or set a shortcut for opening the popup (none by default), at `chrome://extensions/shortcuts`.
 - **Notifications**: one summary after a batch finishes (“X of Y saved, Z failed”), skipped while the popup is open. Disable it in Settings.
 
 The first install opens a short welcome page explaining the site access and the three save methods.
@@ -70,10 +70,11 @@ There are no `tabs`, `cookies` or `webRequest` permissions, and no remote code. 
 
 ## Restriction policy
 
-Tasbir downloads only what the page publicly links or embeds, at the URLs the page itself declares. It does not bypass logins, paywalls, DRM, expiring links or other access controls.
+Tasbir downloads only what the page publicly links or embeds, at the URLs the page itself declares. For files listed in a Google Drive folder and Dropbox share links it uses the service's own download link, so an owner's download restrictions still apply. It does not bypass logins, paywalls, DRM, expiring links or other access controls.
 
 ## Known limits
 
+- Google Drive folders: only files already loaded in the list (scroll, then **Rescan**), with an image or document extension in their name. Google Docs/Sheets/Slides and subfolder contents are not included. OneDrive, Box and Mega folders are not supported.
 - `blob:` URLs (in-page generated media and blob-backed PDF viewers), `<canvas>`, inline `<svg>`, closed shadow roots, and HLS/DASH streams can't be downloaded directly and are skipped.
 - Hotlink-protected files are fetched through the open page when the server refuses the extension. That needs a tab of that site to still be open, is limited to 40 MB per file, and fails with “Access denied (403)” if the server allows neither cross-origin reads nor framing.
 - File size before download needs the server to allow CORS; the popup probes only the first 40 resources.

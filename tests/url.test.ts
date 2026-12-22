@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_RESOURCES, MAX_URL_LENGTH, isMsg } from '../src/shared/types'
 import {
-  archiveFilename, ensureExt, filenameFromUrl, googleOriginalUrl, isSignedUrl, mapHttpStatus, mapInterrupt, mimeMatches, normalizeUrl,
+  archiveFilename, sourceUrl, ensureExt, filenameFromUrl, googleOriginalUrl, isSignedUrl, mapHttpStatus, mapInterrupt, mimeMatches, normalizeUrl,
   parseContentDisposition, parseSrcset, pickFilename, policyError, sanitizeFilename, sanitizeFolder,
 } from '../src/shared/url'
 import { compareImageQuality, parseImageVariant } from '../src/shared/variants'
@@ -333,6 +333,18 @@ describe('image variant canonicalization and quality ranking', () => {
     expect(compareImageQuality(orig, large)).toBeGreaterThan(0)
     expect(compareImageQuality(large, w1000)).toBeGreaterThan(0)
     expect(compareImageQuality(orig, w1000)).toBeGreaterThan(0)
+  })
+})
+
+describe('sourceUrl', () => {
+  it('asks Dropbox for the file instead of its preview page, and leaves other links alone', () => {
+    expect(sourceUrl('https://www.dropbox.com/scl/fo/a/b/My%20Data.xlsx?rlkey=k&dl=0', false))
+      .toBe('https://www.dropbox.com/scl/fo/a/b/My%20Data.xlsx?rlkey=k&dl=1')
+    expect(sourceUrl('https://www.dropbox.com/s/abc/a.jpg', false)).toBe('https://www.dropbox.com/s/abc/a.jpg?dl=1')
+    for (const url of ['https://www.dropbox.com/static/logo.png', 'https://notdropbox.com/s/a.jpg', 'https://lh3.googleusercontent.com/a=s96']) {
+      expect(sourceUrl(url, false)).toBe(url)
+    }
+    expect(sourceUrl('https://lh3.googleusercontent.com/a=s96', true)).toBe('https://lh3.googleusercontent.com/a=s0')
   })
 })
 
