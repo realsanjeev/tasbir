@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { DEFAULT_SETTINGS, ERROR_TEXT, MAX_ZIP_FILES, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
+import { fetchViaPage } from '../shared/pageFetch'
 import { DOC_EXT, archiveFilename } from '../shared/url'
 import { fileType, formatBytes, hostOf } from './format'
 import { HistoryPanel } from './HistoryPanel'
 import { showDownload, targetTabId, useStored } from './hooks'
+import { Icon } from './Icon'
 import { Row } from './ResourceRow'
 import { mergeScans } from './scan'
 import { SettingsPanel, type SettingsSave } from './SettingsPanel'
@@ -322,9 +324,16 @@ export function App() {
   const downloadOne = useCallback((r: Resource) => download([r]), [download])
 
   const copyUrl = useCallback((r: Resource) => {
-    const report = (ok: boolean) => setAnnouncement(ok ? `Copied link to ${r.filename}.` : `Couldn’t copy the link to ${r.filename}.`)
-    void navigator.clipboard.writeText(r.url).then(() => report(true), () => report(false))
+    return navigator.clipboard.writeText(r.url).then(() => true, () => false).then((ok) => {
+      setAnnouncement(ok ? `Copied link to ${r.filename}.` : `Couldn’t copy the link to ${r.filename}.`)
+      return ok
+    })
   }, [])
+
+  const loadPreview = useCallback(
+    async (url: string) => (pageUrl ? fetchViaPage({ url, kind: 'image', pageUrl }, { tabId, preview: true }) : null),
+    [pageUrl, tabId],
+  )
 
   const openUrl = useCallback((r: Resource) => {
     void chrome.tabs.create({ url: r.url }).then(
@@ -441,8 +450,13 @@ export function App() {
   return (
     <main>
       <header>
-        <h1>Tasbir</h1>
-        <button type="button" className="ghost" disabled={scanning} aria-busy={scanning} onClick={() => void rescan()}>
+        <img src="/icons/icon48.png" alt="" width="28" height="28" />
+        <div className="brand">
+          <h1>Tasbir</h1>
+          {pageUrl && hostOf(pageUrl) && <p title={pageTitle}>{hostOf(pageUrl)}</p>}
+        </div>
+        <button type="button" className={`ghost with-icon${scanning ? ' busy' : ''}`} disabled={scanning} aria-busy={scanning} onClick={() => void rescan()}>
+          <Icon name="rescan" />
           {scanning ? 'Scanning…' : 'Rescan'}
         </button>
       </header>
@@ -473,8 +487,6 @@ export function App() {
         ))}
       </div>
 
-      {scanError && <p className="notice error" role="alert">{scanError}</p>}
-
       {scan?.skippedData && view === 'image' && (
         <p className="notice info" role="status">
           Some inline data images were skipped to keep the scan responsive.
@@ -487,6 +499,13 @@ export function App() {
         aria-labelledby={`tab-${view}`}
         className={`panel${isResourceView || view === 'history' ? ' panel-list' : ''}`}
       >
+        {isResourceView && scanError && (
+          <div className="empty" role="alert">
+            <Icon name="alert" />
+            <p>{scanError}</p>
+          </div>
+        )}
+
         {isResourceView && scanning && !scan && !scanError && (
           <p className="empty loading" role="status" aria-live="polite">
             <span className="spinner" aria-hidden="true" />
@@ -665,6 +684,7 @@ export function App() {
                         onCopy={copyUrl}
                         onOpen={openUrl}
                         onDims={recordDims}
+                        loadPreview={loadPreview}
                         meta={[fileType(r), d && `${d[0]}×${d[1]}`, formatBytes(sizes[r.url] ?? job?.bytes)].filter(Boolean).join(' · ')}
                         job={job}
                         progress={p}
@@ -682,6 +702,7 @@ export function App() {
               </>
             ) : kindResources.length > 0 ? (
               <div className="empty">
+                <Icon name={view === 'image' ? 'image' : 'document'} />
                 <p>{view === 'image' ? 'No images match the active filters.' : `No matches for “${query.trim()}”.`}</p>
                 <div className="empty-actions">
                   <button
@@ -698,7 +719,11 @@ export function App() {
                 </div>
               </div>
             ) : (
-              <p className="empty">No {view === 'image' ? 'images' : 'documents'} found on this page.</p>
+              <div className="empty">
+                <Icon name={view === 'image' ? 'image' : 'document'} />
+                <p>No {view === 'image' ? 'images' : 'documents'} found on this page.</p>
+                <p className="empty-hint">Content that loads as you scroll appears after a rescan.</p>
+              </div>
             )}
 
             {view === 'image' && origin && (

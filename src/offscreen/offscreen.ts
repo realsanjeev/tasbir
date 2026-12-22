@@ -4,6 +4,7 @@ import {
   type DownloadRequest,
   type OffscreenMsg,
   type OffscreenZipResult,
+  type PageFetchMsg,
   type ZipProgressMsg,
 } from '../shared/types'
 import { filenameFromUrl, mapHttpStatus, mimeMatches, parseContentDisposition, pickFilename, policyError } from '../shared/url'
@@ -72,10 +73,18 @@ async function fetchOne(item: DownloadRequest, ctx: PackContext): Promise<ItemOu
       // Retry without credentials: succeeds on public CORS CDNs even when host permissions are restricted.
       res = await fetch(item.url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal })
     }
+    // Refused, or a web page instead of the file: often hotlink protection, so ask the open page to fetch it.
+    if (res.ok ? /^text\/html/i.test(res.headers.get('content-type') ?? '') : mapHttpStatus(res.status, item.url) === 'forbidden') {
+      const data: unknown = await chrome.runtime.sendMessage({ type: 'pageFetch', item } satisfies PageFetchMsg).catch(() => null)
+      if (typeof data === 'string') {
+        void res.body?.cancel().catch(() => {})
+        res = await fetch(data, { signal })
+      }
+    }
     if (!res.ok) return { ok: false, item, error: mapHttpStatus(res.status, item.url) }
     const mime = res.headers.get('content-type') ?? undefined
     const cdName = parseContentDisposition(res.headers.get('content-disposition')) ?? ''
-    const redirectedName = !cdName && res.url && res.url !== item.url ? filenameFromUrl(res.url, '') : ''
+    const redirectedName = !cdName && res.url.startsWith('http') && res.url !== item.url ? filenameFromUrl(res.url, '') : ''
     const chosen = pickFilename(cdName || redirectedName, item.filename, mime)
     if (!mimeMatches(item.kind, mime, chosen) && !(res.url && mimeMatches(item.kind, mime, res.url))) {
       return { ok: false, item, error: 'wrong-type' }
@@ -163,6 +172,7 @@ function isOffscreenMsg(m: unknown): m is OffscreenMsg {
   const x = m as OffscreenMsg
   if (typeof x !== 'object' || x === null || x.target !== 'offscreen') return false
   if (x.type === 'revokeBlob') return typeof x.url === 'string'
+  if (x.type === 'toBlob') return typeof x.data === 'string' && x.data.startsWith('data:')
   if (x.type === 'cancelZip') return typeof x.id === 'string' && x.id.length > 0
   if (x.type === 'packZip') return typeof x.id === 'string' && x.id.length > 0 && Array.isArray(x.items)
   return false
@@ -176,6 +186,18 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {
     activeBlobs.delete(msg.url)
     respond({ remaining: activeBlobs.size + inFlight })
     return
+  }
+  if (msg.type === 'toBlob') {
+    inFlight++
+    fetch(msg.data).then((r) => r.blob()).then((blob) => {
+      const url = URL.createObjectURL(blob)
+      activeBlobs.add(url)
+      return url
+    }).catch(() => null).then((url) => {
+      inFlight--
+      respond(url)
+    })
+    return true
   }
   if (msg.type === 'cancelZip') {
     packAborts.get(msg.id)?.abort()

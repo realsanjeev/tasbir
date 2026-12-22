@@ -69,7 +69,8 @@ export interface Job extends DownloadRequest {
   bytes?: number
   /** ZIP packing progress while the archive is still being fetched. */
   zipProgress?: ZipProgressState
-  /** The URL actually downloaded when it differs from `url` (e.g. a Google image at original size); `url` stays what the page showed. */
+  /** The URL actually downloaded when it differs from `url` (e.g. a Google image at original size); `url` stays what the page showed.
+   *  A blob: URL when the server refused the extension and the open page fetched the file. */
   src?: string
 }
 
@@ -144,6 +145,13 @@ export type OffscreenMsg =
   | { target: 'offscreen'; type: 'packZip'; id: string; items: DownloadRequest[] }
   | { target: 'offscreen'; type: 'cancelZip'; id: string }
   | { target: 'offscreen'; type: 'revokeBlob'; url: string }
+  | { target: 'offscreen'; type: 'toBlob'; data: string }
+
+/** Offscreen → worker: fetch a refused ZIP item through its page (offscreen documents have no tabs/scripting API). */
+export interface PageFetchMsg {
+  type: 'pageFetch'
+  item: DownloadRequest
+}
 
 export type OffscreenZipResult =
   | { ok: true; blobUrl: string; size: number; failed: { item: DownloadRequest; error: DownloadError }[] }
@@ -176,6 +184,10 @@ export function isMsg(m: unknown): m is Msg {
 
 /** Progress comes only from our offscreen document; the worker checks the sender before trusting it. */
 export const isZipProgress = (m: unknown): m is ZipProgressMsg => (m as ZipProgressMsg | null)?.type === 'zipProgress'
+
+/** Like progress, only trusted from our offscreen document. */
+export const isPageFetch = (m: unknown): m is PageFetchMsg =>
+  (m as PageFetchMsg | null)?.type === 'pageFetch' && isRequest((m as PageFetchMsg).item)
 
 export async function getSettings(): Promise<Settings> {
   // Callers (download queue, filenames, overlay) must keep working on defaults if sync storage fails.

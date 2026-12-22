@@ -2,6 +2,7 @@ import { memo, useEffect, useId, useState } from 'react'
 import type { Job, Resource } from '../shared/types'
 import { VIDEO_EXT } from '../shared/url'
 import { fileType } from './format'
+import { Icon } from './Icon'
 import { JobStatus } from './JobStatus'
 
 function isVideoResource(url: string, filename: string): boolean {
@@ -17,20 +18,27 @@ export function Thumb({
   resource,
   small,
   onDims,
+  loadPreview,
 }: {
   resource: Pick<Resource, 'url' | 'filename' | 'kind' | 'width' | 'poster'>
   small?: boolean
   onDims?: (url: string, w: number, h: number) => void
+  /** Second chance for images whose server refuses the popup; resolves to a data: URL or null. */
+  loadPreview?: ((url: string) => Promise<string | null>) | undefined
 }) {
   const [broken, setBroken] = useState(false)
-  useEffect(() => setBroken(false), [resource.url, resource.poster])
+  const [preview, setPreview] = useState<string | null>(null)
+  useEffect(() => {
+    setBroken(false)
+    setPreview(null)
+  }, [resource.url, resource.poster])
   const cls = `thumb${small ? ' small' : ''}`
   const imgSrc = resource.poster ?? (!isVideoResource(resource.url, resource.filename) ? resource.url : null)
   if (resource.kind === 'image' && imgSrc && !broken) {
     return (
       <img
         className={cls}
-        src={imgSrc}
+        src={preview ?? imgSrc}
         alt=""
         loading="lazy"
         decoding="async"
@@ -40,7 +48,10 @@ export function Thumb({
             onDims(resource.url, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
           }
         }}
-        onError={() => setBroken(true)}
+        onError={() => {
+          if (preview || !loadPreview) return setBroken(true)
+          void loadPreview(imgSrc).then((data) => (data ? setPreview(data) : setBroken(true)))
+        }}
       />
     )
   }
@@ -56,12 +67,19 @@ export const Row = memo(function Row(props: {
   progress: [number, number] | undefined
   onCheck: (url: string) => void
   onDownload: (r: Resource) => void
-  onCopy: (r: Resource) => void
+  onCopy: (r: Resource) => Promise<boolean>
   onOpen: (r: Resource) => void
   onDims: (url: string, w: number, h: number) => void
+  loadPreview: (url: string) => Promise<string | null>
 }) {
   const { r } = props
   const checkId = useId()
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(t)
+  }, [copied])
   return (
     <li className="row">
       <input
@@ -74,7 +92,7 @@ export const Row = memo(function Row(props: {
       />
       <div className="row-content">
         <label className="row-label" htmlFor={checkId}>
-          <Thumb resource={r} onDims={props.onDims} />
+          <Thumb resource={r} onDims={props.onDims} loadPreview={props.loadPreview} />
           <div className="meta">
             <div className="name" title={r.url}>{r.filename}</div>
             <div className="sub">{props.meta}</div>
@@ -85,39 +103,32 @@ export const Row = memo(function Row(props: {
       <div className="row-actions">
         <button
           type="button"
-          className="icon small"
-          onClick={() => props.onCopy(r)}
+          className={`icon${copied ? ' copied' : ''}`}
+          onClick={() => void props.onCopy(r).then(setCopied)}
           aria-label={`Copy link to ${r.filename}`}
-          title="Copy link"
+          title={copied ? 'Copied' : 'Copy link'}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="9" y="9" width="10" height="12" rx="1.5" />
-            <path d="M6 16V5h10" />
-          </svg>
+          <Icon name={copied ? 'check' : 'copy'} />
         </button>
         <button
           type="button"
-          className="icon small"
+          className="icon"
           onClick={() => props.onOpen(r)}
           aria-label={`Open ${r.filename} in a new tab`}
           title="Open in new tab"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" />
-          </svg>
+          <Icon name="open" />
         </button>
         <button
           type="button"
-          className={`icon${props.busy ? ' busy' : ''}`}
+          className={`icon accent${props.busy ? ' busy' : ''}`}
           disabled={props.busy}
           aria-busy={props.busy}
           onClick={() => props.onDownload(r)}
           aria-label={props.busy ? `Downloading ${r.filename}` : `Download ${r.filename}`}
           title={props.busy ? 'Downloading…' : 'Download'}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d={props.busy ? 'M12 4a8 8 0 1 0 8 8' : 'M12 4v10m0 0l-4-4m4 4l4-4M5 19h14'} />
-          </svg>
+          <Icon name={props.busy ? 'busy' : 'download'} />
         </button>
       </div>
     </li>

@@ -31,6 +31,8 @@
 
 ### Fixed
 
+- Images on hotlink-protected sites download (single, ZIP and hover button) and preview: when the server refuses the extension, the open page fetches the file instead. No new permission.
+- A successful retry replaces the failed history entry instead of leaving it behind.
 - A thumbnail linking to a different image no longer downloads the linked image instead of the hovered one.
 - ZIP selections no longer include items already downloading, and single remaining items download normally instead of as a one-file ZIP.
 - Cancelling a ZIP download releases its blob.

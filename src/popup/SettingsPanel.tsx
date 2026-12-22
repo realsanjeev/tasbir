@@ -107,7 +107,6 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
 
   const offSites = Object.keys(sites)
 
-
   return (
     <form
       className="settings"
@@ -117,150 +116,181 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
         commitFolder(folderDraft)
       }}
     >
-      <div className="field check">
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.overlay}
-            onChange={(e) => persist(save({ overlay: e.target.checked }))}
-          />
-          In-page image download button on hover
-        </label>
-      </div>
-
-      <div className="field">
-        <label>
-          Minimum image size (px)
-          <input
-            type="number"
-            min={MIN_OVERLAY_SIZE}
-            max={MAX_OVERLAY_SIZE}
-            disabled={!settings.overlay}
-            value={minSizeDraft}
-            aria-invalid={minSizeError !== null}
-            aria-describedby={minSizeError ? 'min-size-error' : undefined}
-            onFocus={() => { minSizeFocused.current = true }}
-            onChange={(e) => {
-              setMinSizeDraft(e.target.value)
-              scheduleMinSize(e.target.value)
-            }}
-            onBlur={() => {
-              minSizeFocused.current = false
-              commitMinSize(minSizeDraft)
-            }}
-          />
-        </label>
-        {minSizeError && (
-          <p id="min-size-error" className="field-error" aria-live="polite">
-            <span>{minSizeError}</span>
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => {
-                setMinSizeDraft(String(settings.minSize))
-                setMinSizeError(null)
-              }}
+      <fieldset>
+        <legend>Image button</legend>
+        <div className="field check">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.overlay}
+              onChange={(e) => persist(save({ overlay: e.target.checked }))}
+            />
+            In-page image download button on hover
+          </label>
+        </div>
+        <div className="field">
+          <label>
+            Button position
+            <select
+              disabled={!settings.overlay}
+              value={settings.position}
+              onChange={(e) => persist(save({ position: e.target.value as Position }))}
             >
-              Reset
-            </button>
-          </p>
-        )}
-      </div>
+              <option value="top-right">Top right</option>
+              <option value="top-left">Top left</option>
+              <option value="bottom-right">Bottom right</option>
+              <option value="bottom-left">Bottom left</option>
+            </select>
+          </label>
+        </div>
+        <div className="field">
+          <label>
+            Minimum image size (px)
+            <input
+              type="number"
+              min={MIN_OVERLAY_SIZE}
+              max={MAX_OVERLAY_SIZE}
+              disabled={!settings.overlay}
+              value={minSizeDraft}
+              aria-invalid={minSizeError !== null}
+              aria-describedby={minSizeError ? 'min-size-error' : undefined}
+              onFocus={() => { minSizeFocused.current = true }}
+              onChange={(e) => {
+                setMinSizeDraft(e.target.value)
+                scheduleMinSize(e.target.value)
+              }}
+              onBlur={() => {
+                minSizeFocused.current = false
+                commitMinSize(minSizeDraft)
+              }}
+            />
+          </label>
+          {minSizeError && (
+            <p id="min-size-error" className="field-error" aria-live="polite">
+              <span>{minSizeError}</span>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setMinSizeDraft(String(settings.minSize))
+                  setMinSizeError(null)
+                }}
+              >
+                Reset
+              </button>
+            </p>
+          )}
+        </div>
+        <p className="muted settings-note">
+          {shortcut === ''
+            ? 'Keyboard: no shortcut is set for downloading a focused image.'
+            : `Keyboard: focus an image or its link and press ${shortcut ?? 'Alt+Shift+D'} to download it.`}{' '}
+          <button type="button" className="link-btn" onClick={() => void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}>
+            Configure shortcut
+          </button>
+        </p>
+      </fieldset>
 
-      <div className="field">
-        <label>
-          Simultaneous downloads
-          <select
-            value={Math.min(6, Math.max(1, settings.concurrency))}
-            onChange={(e) => persist(save({ concurrency: Number(e.target.value) }))}
-          >
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <option key={n} value={n}>{n}</option>
+      <fieldset>
+        <legend>Downloads</legend>
+        <div className="field check">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.zipBulk}
+              onChange={(e) => persist(save({ zipBulk: e.target.checked }))}
+            />
+            Bundle multiple downloads into a single ZIP file
+          </label>
+        </div>
+        <div className="field">
+          <label>
+            Simultaneous downloads
+            <select
+              value={Math.min(6, Math.max(1, settings.concurrency))}
+              onChange={(e) => persist(save({ concurrency: Number(e.target.value) }))}
+            >
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="field">
+          <label>
+            Save into subfolder of Downloads
+            <input
+              type="text"
+              placeholder="(Downloads folder)"
+              value={folderDraft}
+              aria-describedby={folderChangedBySanitizer ? 'folder-hint' : undefined}
+              onFocus={() => { folderFocused.current = true }}
+              onChange={(e) => {
+                setFolderDraft(e.target.value)
+                scheduleFolder(e.target.value)
+              }}
+              onBlur={() => {
+                folderFocused.current = false
+                commitFolder(folderDraft)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  if (!e.nativeEvent.isComposing) commitFolder(folderDraft)
+                }
+              }}
+            />
+          </label>
+          {folderChangedBySanitizer && (
+            <p id="folder-hint" className="field-hint">
+              Saves to Downloads/{sanitizedFolder || '(root)'}
+            </p>
+          )}
+        </div>
+        <div className="field check">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.googleOriginal}
+              onChange={(e) => persist(save({ googleOriginal: e.target.checked }))}
+            />
+            Save Google images (Photos, Drive, Blogger) at original size
+          </label>
+        </div>
+        <div className="field check">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.notify}
+              onChange={(e) => persist(save({ notify: e.target.checked }))}
+            />
+            Notify when a batch finishes
+          </label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Sites where the image button is off</legend>
+        {offSites.length ? (
+          <ul className="sites">
+            {offSites.map((o) => (
+              <li key={o}>
+                <span className="site-origin" title={o}>{o}</span>
+                <button
+                  type="button"
+                  className="ghost"
+                  aria-label={`Turn image button back on for ${o}`}
+                  onClick={() => persist(setSite(o, true))}
+                >
+                  Turn back on
+                </button>
+              </li>
             ))}
-          </select>
-        </label>
-      </div>
-
-      <div className="field">
-        <label>
-          Button position
-          <select
-            disabled={!settings.overlay}
-            value={settings.position}
-            onChange={(e) => persist(save({ position: e.target.value as Position }))}
-          >
-            <option value="top-right">Top right</option>
-            <option value="top-left">Top left</option>
-            <option value="bottom-right">Bottom right</option>
-            <option value="bottom-left">Bottom left</option>
-          </select>
-        </label>
-      </div>
-
-      <div className="field check">
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.zipBulk}
-            onChange={(e) => persist(save({ zipBulk: e.target.checked }))}
-          />
-          Bundle multiple downloads into a single ZIP file
-        </label>
-      </div>
-
-      <div className="field check">
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.notify}
-            onChange={(e) => persist(save({ notify: e.target.checked }))}
-          />
-          Notify when a batch finishes
-        </label>
-      </div>
-
-      <div className="field check">
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.googleOriginal}
-            onChange={(e) => persist(save({ googleOriginal: e.target.checked }))}
-          />
-          Save Google images (Photos, Drive, Blogger) at original size
-        </label>
-      </div>
-
-      <div className="field">
-        <label>
-          Save into subfolder of Downloads
-          <input
-            type="text"
-            placeholder="(Downloads folder)"
-            value={folderDraft}
-            aria-describedby={folderChangedBySanitizer ? 'folder-hint' : undefined}
-            onFocus={() => { folderFocused.current = true }}
-            onChange={(e) => {
-              setFolderDraft(e.target.value)
-              scheduleFolder(e.target.value)
-            }}
-            onBlur={() => {
-              folderFocused.current = false
-              commitFolder(folderDraft)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                if (!e.nativeEvent.isComposing) commitFolder(folderDraft)
-              }
-            }}
-          />
-        </label>
-        {folderChangedBySanitizer && (
-          <p id="folder-hint" className="field-hint">
-            Saves to Downloads/{sanitizedFolder || '(root)'}
-          </p>
+          </ul>
+        ) : (
+          <p className="muted settings-note">None. Turn it off for a site from the Images tab.</p>
         )}
-      </div>
+      </fieldset>
 
       <div className="field settings-actions">
         {confirmReset ? (
@@ -285,38 +315,6 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
           <p className={notice.ok ? 'field-ok' : 'field-error'}>{notice.ok ? 'Settings saved' : 'Couldn’t save settings'}</p>
         )}
       </div>
-
-      <p className="muted settings-note">
-        {shortcut === ''
-          ? 'Keyboard: no shortcut is set for downloading a focused image.'
-          : `Keyboard: focus an image or its link and press ${shortcut ?? 'Alt+Shift+D'} to download it.`}{' '}
-        <button type="button" className="link-btn" onClick={() => void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}>
-          Configure shortcut
-        </button>
-      </p>
-
-      <fieldset>
-        <legend>Sites where the image button is off</legend>
-        {offSites.length ? (
-          <ul className="sites">
-            {offSites.map((o) => (
-              <li key={o}>
-                <span className="site-origin" title={o}>{o}</span>
-                <button
-                  type="button"
-                  className="ghost"
-                  aria-label={`Turn image button back on for ${o}`}
-                  onClick={() => persist(setSite(o, true))}
-                >
-                  Turn back on
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted settings-note">None. Turn it off for a site from the Images tab.</p>
-        )}
-      </fieldset>
     </form>
   )
 }

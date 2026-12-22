@@ -146,6 +146,7 @@ describe('popup', () => {
     const writeText = vi.fn(async () => {})
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Copy link to a.jpg"]')!.click())
+    expect(el.querySelector('[aria-label="Copy link to a.jpg"]')?.getAttribute('title')).toBe('Copied')
     expect(writeText).toHaveBeenCalledWith('https://example.com/a.jpg')
     await act(async () => el.querySelector<HTMLButtonElement>('[aria-label="Open a.jpg in a new tab"]')!.click())
     expect(c.tabs.create).toHaveBeenCalledWith({ url: 'https://example.com/a.jpg' })

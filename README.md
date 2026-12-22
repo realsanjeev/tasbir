@@ -75,7 +75,7 @@ Tasbir downloads only what the page publicly links or embeds, at the URLs the pa
 ## Known limits
 
 - `blob:` URLs (in-page generated media and blob-backed PDF viewers), `<canvas>`, inline `<svg>`, closed shadow roots, and HLS/DASH streams can't be downloaded directly and are skipped.
-- Hotlink-protected images may fail with “Access denied (403)”, because extension downloads send no page referrer.
+- Hotlink-protected files are fetched through the open page when the server refuses the extension. That needs a tab of that site to still be open, is limited to 40 MB per file, and fails with “Access denied (403)” if the server allows neither cross-origin reads nor framing.
 - File size before download needs the server to allow CORS; the popup probes only the first 40 resources.
 - HTTP 410 shows as “Server error”: Chrome reports it the same as other server failures.
 - A wrong-type response is fully downloaded before it's deleted.

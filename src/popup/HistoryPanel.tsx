@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ERROR_TEXT, type Job, type Msg } from '../shared/types'
 import { hostOf } from './format'
 import { showDownload } from './hooks'
+import { Icon } from './Icon'
 import { JobStatus } from './JobStatus'
 import { Thumb } from './ResourceRow'
 
@@ -249,7 +250,7 @@ export function HistoryPanel({
         <ul className="list">
           {filteredHistory.map((j) => {
             const host = hostOf(j.pageUrl)
-            const sub = [new Date(j.time).toLocaleString(), host].filter(Boolean).join(' · ')
+            const sub = [new Date(j.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), host].filter(Boolean).join(' · ')
             const retrying = inFlightUrls.has(j.url) || retryingUrls.has(j.url)
             const missingNote = showError[j.id]
             return (
@@ -257,8 +258,10 @@ export function HistoryPanel({
                 <Thumb resource={j} small />
                 <div className="meta">
                   <div className="name" title={j.url}>{j.filename}</div>
-                  <div className="sub">{sub}</div>
-                  <JobStatus job={j} />
+                  <div className="meta-line">
+                    <JobStatus job={j} />
+                    <div className="sub">{sub}</div>
+                  </div>
                   {missingNote && <div className="status failed">{missingNote}</div>}
                 </div>
                 <div className="row-actions">
@@ -293,7 +296,11 @@ export function HistoryPanel({
           <p className="empty">No matching downloads.</p>
         )
       ) : jobs.length === 0 ? (
-        <p className="empty">No downloads yet.</p>
+        <div className="empty">
+          <Icon name="history" />
+          <p>No downloads yet.</p>
+          <p className="empty-hint">Files you save from the popup or a page show up here.</p>
+        </div>
       ) : null}
     </>
   )

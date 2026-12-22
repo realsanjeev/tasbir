@@ -20,6 +20,12 @@ createServer((req, res) => {
   if (p === '/status/410.png') return send(410, 'text/plain', 'gone')
   if (p === '/status/404.png') return send(404, 'text/plain', 'missing')
   if (p === '/fake.png') return send(200, 'text/html', '<html>login required</html>')
+  // Hotlink protection: only the site itself (or the image host) may load these; /nocors/ also hides them from scripts.
+  if (p.startsWith('/hotlink/')) {
+    const ok = /^http:\/\/(localhost|127\.0\.0\.1):/.test(req.headers.referer ?? '')
+    res.writeHead(ok ? 200 : 403, { 'content-type': ok ? 'image/png' : 'text/html', ...(p.includes('/nocors/') ? {} : { 'access-control-allow-origin': '*' }) })
+    return void res.end(req.method === 'HEAD' ? undefined : ok ? PNG : 'denied')
+  }
   if (p.startsWith('/img/')) return send(200, 'image/png', PNG)
   if (p.startsWith('/slow/')) {
     setTimeout(() => send(200, 'image/png', PNG), 400)

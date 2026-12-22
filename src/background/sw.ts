@@ -1,4 +1,5 @@
-import { HISTORY_CAP, getSettings, isMsg, isZipProgress, type DownloadError, type DownloadRequest, type Job, type Msg, type OffscreenMsg, type OffscreenZipResult, type ZipProgressMsg } from '../shared/types'
+import { HISTORY_CAP, getSettings, isMsg, isPageFetch, isZipProgress, type DownloadError, type DownloadRequest, type Job, type Msg, type OffscreenMsg, type OffscreenZipResult, type ZipProgressMsg } from '../shared/types'
+import { fetchViaPage } from '../shared/pageFetch'
 import { DOC_IN_URL, IMAGE_IN_URL, LINK_EXTS, filenameFromUrl, googleOriginalUrl, mapInterrupt, mimeMatches, pickFilename, policyError, sanitizeFilename } from '../shared/url'
 
 // MV3 workers are suspended at will: the queue lives in storage.session, history in storage.local.
@@ -42,11 +43,15 @@ const packing = new Set<string>()
 let offscreenCreating: Promise<void> | null = null
 let offscreenClosing: Promise<void> | null = null
 
+/** What Chrome actually downloads for a job; a blob: URL for ZIPs and files fetched through the page. */
+const sourceOf = (j: Job) => j.src ?? j.url
+
 /** Bounds each history entry so HISTORY_CAP entries always fit in storage.local. */
 const MAX_HISTORY_URL = 4096
 
 function compactForHistory(job: Job): Job {
   let { url, pageUrl } = job
+  const { src, ...rest } = job
   if (url.startsWith('blob:') || url.startsWith('zip:')) {
     url = ''
   } else if (url.length > MAX_HISTORY_URL) {
@@ -55,7 +60,7 @@ function compactForHistory(job: Job): Job {
     url = comma > 0 ? `${url.slice(0, comma + 1)}omitted` : ''
   }
   if (pageUrl.length > MAX_HISTORY_URL) pageUrl = ''
-  return { ...job, url, pageUrl }
+  return { ...rest, ...(src && !src.startsWith('blob:') ? { src } : {}), url, pageUrl }
 }
 
 async function ensureOffscreen(): Promise<void> {
@@ -164,7 +169,7 @@ export async function cancelJob(id: string): Promise<boolean> {
   } else if (job.downloadId !== undefined) {
     await chrome.downloads.cancel(job.downloadId).catch(() => {})
   }
-  if (job.url.startsWith('blob:')) await releaseBlob(job.url)
+  await releaseBlob(sourceOf(job))
 
   await finishMany([{ ...job, state: 'failed', error: 'cancelled' }])
   await pump()
@@ -332,19 +337,19 @@ async function reconcile(): Promise<void> {
       const [item] = await chrome.downloads.search({ id: j.downloadId })
       if (!item) {
         finished.push({ ...j, state: 'failed', error: 'cancelled' })
-        if (j.url.startsWith('blob:')) blobsToRelease.push(j.url)
+        blobsToRelease.push(sourceOf(j))
       } else if (item.state === 'in_progress') {
         kept.push(j)
       } else {
         const done = judgeDownload(j, item.state === 'complete' ? 'complete' : 'interrupted', item)
         finished.push(done)
         if (done.error === 'wrong-type') wrongTypeIds.push(j.downloadId)
-        if (j.url.startsWith('blob:')) blobsToRelease.push(j.url)
+        blobsToRelease.push(sourceOf(j))
       }
     }
     await chrome.storage.session.set({ jobs: kept })
     syncBadge(kept)
-    liveBlob = kept.some((j) => j.url.startsWith('blob:'))
+    liveBlob = kept.some((j) => sourceOf(j).startsWith('blob:'))
   })
   // The worker died mid-pack, but the offscreen page may still be packing (or holding the finished blob).
   if (orphanZips.length) {
@@ -378,7 +383,7 @@ async function start(job: Job): Promise<void> {
   starting.push(job)
   notify(job)
   try {
-    const downloadId = await chrome.downloads.download({ url: job.src ?? job.url, conflictAction: 'uniquify', saveAs: false })
+    const downloadId = await chrome.downloads.download({ url: sourceOf(job), conflictAction: 'uniquify', saveAs: false })
     await withJobs((jobs) => {
       const j = jobs.find((x) => x.id === job.id)
       if (j) j.downloadId = downloadId
@@ -387,13 +392,39 @@ async function start(job: Job): Promise<void> {
     const [item] = await chrome.downloads.search({ id: downloadId })
     if (!item) {
       await complete((j) => j.id === job.id, (j) => ({ ...j, state: 'failed', error: 'cancelled' }))
+      await releaseBlob(sourceOf(job))
     }
   } catch (e) {
     await complete((j) => j.id === job.id, (j) => ({ ...j, state: 'failed', error: mapStartError(e) }))
+    await releaseBlob(sourceOf(job))
   } finally {
     const idx = starting.indexOf(job)
     if (idx >= 0) starting.splice(idx, 1)
   }
+}
+
+/**
+ * Second attempt for a refused download: get the bytes through the open page and save those.
+ * False when that didn't work either; true once the job is taken care of (started, or cancelled meanwhile).
+ */
+async function downloadViaPage(job: Job): Promise<boolean> {
+  // A popup opened as a tab has its own tab id, so only the in-page button's id is the page's.
+  const data = await fetchViaPage({ ...job, url: sourceOf(job) }, { tabId: job.origin === 'overlay' ? job.tabId : undefined })
+  if (!data || !mimeMatches(job.kind, /^data:([^;,]*)/.exec(data)?.[1], job.filename)) return false
+  packing.add(job.id) // keeps the offscreen document open until it holds the blob
+  const src: unknown = await ensureOffscreen()
+    .then(() => chrome.runtime.sendMessage({ target: 'offscreen', type: 'toBlob', data } satisfies OffscreenMsg))
+    .catch((e) => console.warn('Page fallback failed', e))
+    .finally(() => packing.delete(job.id))
+  if (typeof src !== 'string') return false
+  const alive = await withJobs((jobs) => {
+    const j = jobs.find((x) => x.id === job.id)
+    if (j) j.src = src
+    return !!j
+  })
+  if (alive) await start({ ...job, src })
+  else await releaseBlob(src)
+  return true
 }
 
 /** The finished job: done, wrong-type, or the interrupt mapped onto our error taxonomy. */
@@ -460,11 +491,23 @@ async function maybeNotifyBatch(): Promise<void> {
   }).catch(() => {}) // OS notifications unavailable
 }
 
+/** Drop failures that a newer entry for the same URL supersedes (e.g. a retry). Expects newest first. */
+function dropSuperseded(history: Job[]): Job[] {
+  const seen = new Set<string>()
+  return history.filter((j) => {
+    // compactForHistory blanks or truncates some URLs; those no longer identify a file.
+    if (!j.url || j.url.endsWith(',omitted')) return true
+    if (j.state === 'failed' && seen.has(j.url)) return false
+    seen.add(j.url)
+    return true
+  })
+}
+
 async function finishMany(done: Job[]): Promise<void> {
   const entries = done.map(compactForHistory).toReversed()
   await serial(async () => {
     const { history = [] } = (await chrome.storage.local.get('history')) as { history?: Job[] }
-    await chrome.storage.local.set({ history: [...entries, ...history].slice(0, HISTORY_CAP) })
+    await chrome.storage.local.set({ history: dropSuperseded([...entries, ...history]).slice(0, HISTORY_CAP) })
   })
   await recordBatch(done)
   for (const j of done) notify(j)
@@ -482,13 +525,31 @@ export async function onChanged(delta: chrome.downloads.DownloadDelta): Promise<
   if (state !== 'complete' && state !== 'interrupted') return
   const [item] = await chrome.downloads.search({ id: delta.id })
   // Fallback match by URL covers a download finishing before its id was stored.
-  const ours = (j: Job) => j.downloadId === delta.id || (j.downloadId === undefined && j.state === 'downloading' && (j.src ?? j.url) === item?.url)
+  const ours = (j: Job) => j.downloadId === delta.id || (j.downloadId === undefined && j.state === 'downloading' && sourceOf(j) === item?.url)
   // MIME is judged on completion, not at filename time: cancelling early raced Chrome's own HTTP-error
   // interrupt (error pages are text/*) and hid the real 403/404.
   // shortcut: a wrong-type body downloads fully before deletion; fine for login/error pages, revisit if big ones show up.
-  const job = await complete(ours, (j) => judgeDownload({ ...j, downloadId: j.downloadId ?? delta.id }, state, item, delta.error?.current))
+  const judge = (j: Job) => judgeDownload({ ...j, downloadId: j.downloadId ?? delta.id }, state, item, delta.error?.current)
+  // Refused (403, or a web page instead of the file): often hotlink protection, so try once more through the page.
+  // Expired signed links are not retried.
+  // ponytail: each file is refused once first; remember refusing hosts if that round trip ever matters.
+  const refused = await withJobs((jobs) => {
+    const j = jobs.find(ours)
+    if (!j || sourceOf(j).startsWith('blob:')) return null // a blob: is already the second attempt, or a ZIP
+    const judged = judge(j)
+    if (judged.error !== 'forbidden' && judged.error !== 'wrong-type') return null
+    delete j.downloadId
+    return { job: { ...j }, judged }
+  })
+  if (refused) {
+    if (refused.judged.error === 'wrong-type') await discardWrongType(delta.id)
+    if (await downloadViaPage(refused.job)) await chrome.downloads.erase({ id: delta.id }).catch(() => {}) // drop the refused attempt from Chrome's list
+    else await complete((j) => j.id === refused.job.id, () => refused.judged)
+    return
+  }
+  const job = await complete(ours, judge)
   if (job?.error === 'wrong-type') await discardWrongType(delta.id)
-  if (job?.url.startsWith('blob:')) await releaseBlob(job.url)
+  if (job) await releaseBlob(sourceOf(job))
 }
 
 /**
@@ -503,7 +564,7 @@ export async function onErased(id: number): Promise<void> {
     return removed ?? null
   })
   if (!job) return
-  if (job.url.startsWith('blob:')) await releaseBlob(job.url)
+  await releaseBlob(sourceOf(job))
   await finishMany([{ ...job, state: 'failed', error: 'cancelled' }])
   await pump()
 }
@@ -556,17 +617,17 @@ export function installMenus(): void {
 
 export function chooseFilename(chromeName: string, job: Job, mime: string | undefined, folder: string): string {
   // Chrome gives blob: URLs a random UUID filename; always use our chosen archive name instead.
-  return pickFilename(job.url.startsWith('blob:') ? '' : chromeName, job.filename, mime, folder)
+  return pickFilename(sourceOf(job).startsWith('blob:') ? '' : chromeName, job.filename, mime, folder)
 }
 
 /** Name our downloads; Chrome has already parsed Content-Disposition into item.filename. */
 export function onDeterminingFilename(item: chrome.downloads.DownloadItem, suggest: (s?: chrome.downloads.FilenameSuggestion) => void): true {
   // Capture any in-flight start synchronously before awaiting storage so start()'s finally cannot race past us.
-  const pending = starting.find((j) => (j.src ?? j.url) === item.url)
+  const pending = starting.find((j) => sourceOf(j) === item.url)
   void (async () => {
     try {
       const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: Job[] }
-      const job = jobs.find((j) => j.downloadId === item.id) ?? pending ?? starting.find((j) => (j.src ?? j.url) === item.url)
+      const job = jobs.find((j) => j.downloadId === item.id) ?? pending ?? starting.find((j) => sourceOf(j) === item.url)
       if (!job) return suggest() // not ours: Chrome's default
       const { folder } = await getSettings()
       suggest({ filename: chooseFilename(item.filename, job, item.mime, folder), conflictAction: 'uniquify' })
@@ -591,6 +652,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {
   if (isZipProgress(msg) && sender.url === chrome.runtime.getURL('offscreen.html')) {
     void updateZipProgress(msg)
     return
+  }
+  if (isPageFetch(msg) && sender.url === chrome.runtime.getURL('offscreen.html')) {
+    void fetchViaPage(msg.item).then(respond)
+    return true
   }
   if (!isMsg(msg)) return
   if (msg.type === 'getShortcut') {

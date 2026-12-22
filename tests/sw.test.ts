@@ -84,6 +84,59 @@ describe('download queue', () => {
     expect(errors['https://cdn.example.com/a.jpg?X-Amz-Expires=60&X-Amz-Signature=x']).toBe('expired')
   })
 
+  it('fetches a refused file through the open page and saves it under the URL the page showed', async () => {
+    const data = 'data:image/jpeg;base64,/9j/'
+    c.tabs.query.mockResolvedValue([{ id: 3, url: 'https://other.example/' }, { id: 5, url: 'https://example.com/other-page' }] as never)
+    c.scripting.executeScript.mockImplementation((async ({ args }: { args?: unknown[] }) =>
+      [{ frameId: 0, result: args ? data : 'https://example.com' }]) as never)
+    c.runtime.sendMessage.mockImplementation((async (m: { type: string }) => (m.type === 'toBlob' ? 'blob:ext/1' : { remaining: 0 })) as never)
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    await finishDownload(1, 'interrupted', 'SERVER_FORBIDDEN')
+    expect(c.scripting.executeScript).toHaveBeenCalledWith(expect.objectContaining({ target: { tabId: 5, frameIds: [0] } }))
+    expect(c.downloads.download).toHaveBeenLastCalledWith(expect.objectContaining({ url: 'blob:ext/1' }))
+    expect(await history()).toEqual([])
+
+    await finishDownload(2, 'complete')
+    const [saved] = await history()
+    expect(saved).toMatchObject({ url: req(1).url, state: 'done', downloadId: 2 })
+    expect(saved).not.toHaveProperty('src')
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'revokeBlob', url: 'blob:ext/1' }))
+    expect(await jobs()).toEqual([])
+  })
+
+  it('keeps the original error when the page is refused too, and never retries expired links', async () => {
+    c.tabs.query.mockResolvedValue([{ id: 5, url: 'https://example.com/' }] as never)
+    c.scripting.executeScript.mockImplementation((async ({ args }: { args?: unknown[] }) =>
+      [{ frameId: 0, result: args ? null : 'https://example.com' }]) as never)
+    await sw.enqueue([req(1), req(2, { url: 'https://example.com/a.jpg?X-Amz-Expires=60' })], 'popup')
+    await flush()
+    await finishDownload(2, 'interrupted', 'SERVER_FORBIDDEN')
+    expect(c.scripting.executeScript).not.toHaveBeenCalled()
+    await finishDownload(1, 'interrupted', 'SERVER_FORBIDDEN')
+    expect(c.scripting.executeScript).toHaveBeenCalled()
+    expect(c.downloads.download).toHaveBeenCalledTimes(2)
+    expect((await history()).map((j) => j.error)).toEqual(['forbidden', 'expired'])
+  })
+
+  it('replaces a failed history entry when the same URL is retried, keeping unrelated ones', async () => {
+    const old = { state: 'failed', error: 'network', origin: 'popup', time: 0 } as const
+    const omitted = 'data:image/png;base64,omitted'
+    await c.storage.local.set({ history: [
+      { ...req(1), ...old, id: 'stale' },
+      { ...req(2), ...old, id: 'other' },
+      { ...req(3, { url: omitted }), ...old, id: 'd1' },
+      { ...req(4, { url: omitted }), ...old, id: 'd2' },
+      { ...req(1), id: 'saved-before', state: 'done', origin: 'popup', time: 0 },
+    ] })
+    await sw.enqueue([req(1)], 'popup')
+    await flush()
+    await finishDownload(1, 'complete')
+    const h = await history()
+    expect(h[0]).toMatchObject({ url: req(1).url, state: 'done' })
+    expect(h.slice(1).map((j) => j.id)).toEqual(['other', 'd1', 'd2', 'saved-before'])
+  })
+
   it('caps history at HISTORY_CAP', async () => {
     await c.storage.local.set({ history: Array.from({ length: HISTORY_CAP }, (_, i) => ({ id: `old${i}` })) })
     await sw.enqueue([req(1)], 'popup')

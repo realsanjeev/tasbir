@@ -92,3 +92,39 @@ test('popup shows clear errors for 403, 404, 410, expired and wrong-type respons
   await popup.getByRole('tab', { name: 'History' }).click()
   await expect(popup.getByRole('listitem')).toHaveCount(6)
 })
+
+test('a successful retry replaces the failed history entry', async ({ context, sw }) => {
+  await sw.evaluate(async (site) => {
+    await chrome.storage.local.set({ history: [
+      { id: 'old', url: `${site}/img/plain.png`, kind: 'image', filename: 'plain.png', pageUrl: `${site}/gallery.html`, origin: 'popup', state: 'failed', error: 'network', time: Date.now() },
+    ] })
+  }, SITE)
+  const page = await context.newPage()
+  await page.goto(`${SITE}/gallery.html`)
+  const popup = await openPopup(context, sw, `${SITE}/gallery.html`)
+  await popup.getByRole('tab', { name: 'History' }).click()
+  await expect(popup.getByRole('listitem')).toContainText('Network error')
+  await popup.getByRole('button', { name: 'Retry downloading plain.png' }).click()
+  await expect(popup.getByRole('listitem')).toHaveCount(1)
+  await expect(popup.getByRole('listitem')).toContainText('Downloaded')
+})
+
+test('downloads hotlink-protected images through the page, one by one and as a ZIP', async ({ context, sw }) => {
+  const page = await context.newPage()
+  await page.goto(`${SITE}/hotlink.html`)
+  const popup = await openPopup(context, sw, `${SITE}/hotlink.html`)
+  await expect(popup.getByRole('tab', { name: 'Images (2)' })).toBeVisible()
+  // The popup's own preview request is refused too; the readable one comes back through the page.
+  await expect(popup.locator('img.thumb[src^="data:image/png"]')).toHaveCount(1)
+
+  for (const name of ['cors.png', 'framed.png']) {
+    await popup.getByRole('button', { name: `Download ${name}` }).click()
+    const saved = await waitForDownload(sw, (d) => d.filename.endsWith(name))
+    expect(readFileSync(saved.filename).subarray(1, 4).toString()).toBe('PNG')
+    await expect(popup.getByRole('listitem').filter({ hasText: name })).toContainText('Downloaded')
+  }
+  await popup.getByRole('button', { name: 'Download all as ZIP (2)' }).click()
+  const zip = await waitForDownload(sw, (d) => d.filename.endsWith('.zip'))
+  expect(zipFileNames(zip.filename).sort()).toEqual(['cors.png', 'framed.png'])
+  await expect(page.locator('iframe')).toHaveCount(0)
+})
