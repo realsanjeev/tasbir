@@ -1,6 +1,6 @@
 import { IMAGE_EXT, VIDEO_EXT } from './url'
 
-export interface ImageVariantInfo {
+interface ImageVariantInfo {
   /** Canonical asset key shared by resized/re-encoded variants of the same image. */
   key: string
   /** True when the URL has no explicit downscale/proxy markers. */
@@ -269,7 +269,10 @@ export function parseImageVariant(rawUrl: string): ImageVariantInfo {
   const isGravatarOrGoogle = /(?:^|\.)(?:gravatar\.com|googleusercontent\.com)$/i.test(host)
   let strippedTransform = false
   const keptParams: [string, string][] = []
-  for (const [rawK, rawV] of u.searchParams.entries()) {
+  // Firefox content scripts can't iterate a URLSearchParams, only forEach it.
+  const params: [string, string][] = []
+  u.searchParams.forEach((v, k) => params.push([k, v]))
+  for (const [rawK, rawV] of params) {
     const k = rawK.toLowerCase()
     const v = rawV.trim()
     const vl = v.toLowerCase()

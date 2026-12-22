@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 1.0.0
+## 0.1.0 — Unreleased
 
 ### Added
 
@@ -15,6 +15,7 @@
 - Toolbar badge with the active queue count.
 - One-per-batch completion notification with a Settings toggle.
 - Right-click menus for images, links and opening the popup.
+- Firefox 153+ support, from the same build as Chrome.
 - Google Drive folders: images and documents are listed by name in list and grid view and download as the original files.
 - Dropbox share links download the file instead of its preview page.
 - Optional shortcut to open the popup, unset by default so it can’t clash with Chrome’s own.
@@ -25,6 +26,7 @@
 
 ### Changed
 
+- Faster: finished downloads no longer make every open page process the download history; the in-page button reacts at once on pages with thousands of images; downloads wait less for the queue and history to be saved; name sorting and the History tab redraw faster; big ZIPs are saved right after the last file arrives.
 - `chrome.downloads.onErased` is handled; erased downloads no longer leave stuck queue entries.
 - Start failures are mapped to URL, disk, or network errors instead of always “unsupported URL”.
 - Missing `Content-Type` remains accepted, with the completion MIME check as the safety net.

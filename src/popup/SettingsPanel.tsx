@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Position, Settings, Sites } from '../shared/types'
+import { openShortcutSettings } from '../shared/shortcuts'
 import { sanitizeFolder } from '../shared/url'
 
 const MIN_OVERLAY_SIZE = 32
@@ -185,7 +186,7 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
           {shortcut === ''
             ? 'Keyboard: no shortcut is set for downloading a focused image.'
             : `Keyboard: focus an image or its link and press ${shortcut ?? 'Alt+Shift+D'} to download it.`}{' '}
-          <button type="button" className="link-btn" onClick={() => void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}>
+          <button type="button" className="link-btn" onClick={openShortcutSettings}>
             Configure shortcut
           </button>
         </p>

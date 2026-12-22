@@ -74,7 +74,7 @@ button {
 }
 button:hover { background: #1d4ed8; border-color: #1d4ed8; }
 
-a { color: var(--accent-text); }
+.link, .link:hover { padding: 0; border: 0; background: none; color: var(--accent-text); text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .fine { margin: 16px 0 0; color: var(--muted); font-size: 13px; }
 

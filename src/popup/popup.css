@@ -9,8 +9,6 @@
   --soft-hover: light-dark(#e2e8f0, #334155);
   --row-hover: light-dark(#f8fafc, #162033);
   --row-selected: light-dark(#eff6ff, #172a4d);
-  --checker-a: light-dark(#f3f4f6, #1f2937);
-  --checker-b: light-dark(#e2e8f0, #334155);
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
   --accent-text: light-dark(#2563eb, #60a5fa);
@@ -74,7 +72,7 @@ button:active:not(:disabled) { opacity: .88; }
 button:disabled { opacity: .55; cursor: not-allowed; }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 500; }
 button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-button.ghost { background: transparent; border-color: var(--control-border); }
+button.ghost { background: transparent; }
 button.ghost:hover:not(:disabled) { background: var(--soft); }
 button.danger { background: var(--bad-bg); color: var(--bad); border-color: var(--bad-line); font-weight: 500; }
 button.danger:hover:not(:disabled) { opacity: .9; }
@@ -174,8 +172,6 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
   font-size: 12px;
   line-height: 1.3;
   background: transparent;
-  border-color: var(--control-border);
-  color: var(--fg);
 }
 .chip:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--soft); }
 .chip[aria-pressed="true"] {
@@ -211,7 +207,6 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
 .bulk label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .bulk-actions { display: flex; gap: 6px; align-items: center; }
 
-
 .list { list-style: none; margin: 0 -3px; padding: 2px 3px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .list-active { flex: none; max-height: 140px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .row {
@@ -244,8 +239,7 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
   background: var(--soft);
 }
 img.thumb {
-  background-color: var(--checker-a);
-  background-image: repeating-conic-gradient(var(--checker-b) 0% 25%, var(--checker-a) 0% 50%);
+  background-image: repeating-conic-gradient(var(--soft-hover) 0% 25%, var(--soft) 0% 50%);
   background-size: 12px 12px;
 }
 .thumb.small { width: 36px; height: 36px; }

@@ -27,32 +27,23 @@ const SORT_OPTIONS: [SortKey, string][] = [
 ]
 
 /**
- * Scan every frame, top frame first. Content scripts expose `__tasbirScan` in their isolated
- * world, which is the same world `chrome.scripting.executeScript` uses, so one call per frame returns
- * each frame's result. A restricted frame (or an old Chrome build) falls back to the top frame.
+ * Scan every frame, top frame first. Content scripts expose `__tasbirScan` in their isolated world, which is
+ * the same world `chrome.scripting.executeScript` uses. Chrome skips frames it can't access and only rejects
+ * when the page itself is off-limits.
  */
 async function scanTab(tabId: number): Promise<ScanResult> {
-  try {
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] })
-  } catch {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] })
-  }
-  try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      func: (minSize: number) => {
-        const w = globalThis as typeof globalThis & { __tasbirScan?: (minSize: number) => unknown }
-        return w.__tasbirScan?.(minSize) ?? null
-      },
-      args: [POPUP_MIN_SIZE],
-    })
-    const merged = mergeScans(results)
-    if (merged) return merged
-  } catch {
-    /* fall through to the top-frame message */
-  }
-  // Top frame only: with all_frames content scripts, every frame would answer and the first reply would win.
-  return (await chrome.tabs.sendMessage(tabId, { type: 'scan', minSize: POPUP_MIN_SIZE } satisfies Msg, { frameId: 0 })) as ScanResult
+  const target = { tabId, allFrames: true }
+  await chrome.scripting.executeScript({ target, files: ['content.js'] })
+  const merged = mergeScans(await chrome.scripting.executeScript({
+    target,
+    func: (minSize: number) => {
+      const w = globalThis as typeof globalThis & { __tasbirScan?: (minSize: number) => unknown }
+      return w.__tasbirScan?.(minSize) ?? null
+    },
+    args: [POPUP_MIN_SIZE],
+  }))
+  if (!merged) throw new Error('No frame returned a scan')
+  return merged
 }
 
 function isSmall(r: Resource, dims: Record<string, [number, number]>): boolean {
@@ -60,6 +51,9 @@ function isSmall(r: Resource, dims: Record<string, [number, number]>): boolean {
   const h = r.height || dims[r.url]?.[1] || 0
   return (w > 0 && w < SMALL_IMAGE_PX) || (h > 0 && h < SMALL_IMAGE_PX)
 }
+
+/** Shared: localeCompare() with options builds a new collator for every comparison. */
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
 const canProbeHead = (r: Resource) => {
   if (!r.url.startsWith('http')) return false
@@ -147,7 +141,7 @@ export function App() {
       if (seq !== scanSeq.current) return
       setScan(null)
       setSelected(new Set())
-      setScanError('This page can’t be scanned. Browser pages and the Chrome Web Store are off-limits to extensions.')
+      setScanError('This page can’t be scanned. Browser pages and extension stores are off-limits to extensions.')
     } finally {
       if (seq === scanSeq.current) setScanning(false)
     }
@@ -383,7 +377,7 @@ export function App() {
       const d = r.width && r.height ? [r.width, r.height] : dims[r.url]
       return d ? (d[0] ?? 0) * (d[1] ?? 0) : 0
     }
-    const byName = (a: Resource, b: Resource) => a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' })
+    const byName = (a: Resource, b: Resource) => collator.compare(a.filename, b.filename)
     // Largest first; unknown (0) values sort last.
     const desc = (f: (r: Resource) => number) => (a: Resource, b: Resource) => (f(b) || -1) - (f(a) || -1) || byName(a, b)
     if (sort === 'name') return filtered.toSorted(byName)

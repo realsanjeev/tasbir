@@ -29,16 +29,15 @@ if (!w.__tasbir) {
     } else overlay?.update(s)
   }
   void sync()
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if ((area === 'sync' && changes.settings) || (area === 'local' && changes.sites)) void sync()
+  // Not storage.onChanged: it would copy the whole download history into every frame of every tab after each download.
+  // Changes to `sites`, which is stored next to the history, are announced by the worker instead.
+  chrome.storage.sync.onChanged.addListener((changes) => {
+    if (changes.settings) void sync()
   })
 
   chrome.runtime.onMessage.addListener((msg: unknown, _sender, respond) => {
     if (!isMsg(msg)) return
     switch (msg.type) {
-      case 'scan':
-        respond(scan(document, msg.minSize))
-        return
       case 'downloadFocused': {
         if (overlay?.download()) return respond(true)
         // Every frame gets the shortcut; only the focused one may act on its focused element.
@@ -48,6 +47,9 @@ if (!w.__tasbir) {
         respond(!!t)
         return
       }
+      case 'sitesChanged':
+        void sync()
+        return
       case 'jobUpdate':
         overlay?.onJobUpdate(msg)
         return

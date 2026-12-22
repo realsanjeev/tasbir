@@ -6,6 +6,9 @@ import { Icon } from './Icon'
 import { JobStatus } from './JobStatus'
 import { Thumb } from './ResourceRow'
 
+/** Shared: toLocaleString() with options builds a new formatter for every row. */
+const timeFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
 const without = (set: Set<string>, keys: string[]) => new Set([...set].filter((k) => !keys.includes(k)))
 
 export function HistoryPanel({
@@ -250,7 +253,7 @@ export function HistoryPanel({
         <ul className="list">
           {filteredHistory.map((j) => {
             const host = hostOf(j.pageUrl)
-            const sub = [new Date(j.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), host].filter(Boolean).join(' · ')
+            const sub = [timeFormat.format(j.time), host].filter(Boolean).join(' · ')
             const retrying = inFlightUrls.has(j.url) || retryingUrls.has(j.url)
             const missingNote = showError[j.id]
             return (

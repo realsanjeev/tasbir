@@ -74,7 +74,7 @@ export interface Job extends DownloadRequest {
   src?: string
 }
 
-export interface ZipProgressState {
+interface ZipProgressState {
   done: number
   total: number
 }
@@ -131,9 +131,9 @@ export const MAX_ZIP_FILES = 500
 export const MAX_ZIP_BYTES = 1024 * 1024 * 1024
 
 export type Msg =
-  | { type: 'scan'; minSize: number }
   | { type: 'downloadFocused' }
   | { type: 'getShortcut' }
+  | { type: 'sitesChanged' }
   | { type: 'clearHistory' }
   | { type: 'download'; items: DownloadRequest[]; origin: 'popup' | 'overlay' }
   | { type: 'downloadZip'; items: DownloadRequest[]; archiveName: string }
@@ -157,7 +157,7 @@ export type OffscreenZipResult =
   | { ok: true; blobUrl: string; size: number; failed: { item: DownloadRequest; error: DownloadError }[] }
   | { ok: false; failed: { item: DownloadRequest; error: DownloadError }[]; error: DownloadError; remaining: number }
 
-const TYPES = new Set<Msg['type']>(['scan', 'downloadFocused', 'getShortcut', 'clearHistory', 'download', 'downloadZip', 'cancel', 'cancelAll', 'jobUpdate'])
+const TYPES = new Set<Msg['type']>(['downloadFocused', 'getShortcut', 'sitesChanged', 'clearHistory', 'download', 'downloadZip', 'cancel', 'cancelAll', 'jobUpdate'])
 
 const isRequest = (r: unknown): r is DownloadRequest => {
   const x = r as DownloadRequest
@@ -178,7 +178,6 @@ export function isMsg(m: unknown): m is Msg {
     return Array.isArray(x.items) && x.items.length > 0 && x.items.length <= MAX_ZIP_FILES && x.items.every(isRequest) && typeof x.archiveName === 'string' && x.archiveName.length <= 200
   }
   if (x.type === 'cancel') return typeof x.id === 'string' && x.id.length > 0 && x.id.length <= 100
-  if (x.type === 'scan') return typeof x.minSize === 'number'
   return true
 }
 

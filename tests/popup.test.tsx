@@ -13,10 +13,8 @@ let el: HTMLDivElement
 async function renderWith(result: ScanResult, frames?: { frameId: number; result: ScanResult }[]) {
   c = installChrome()
   c.tabs.query.mockResolvedValue([{ id: 5 }] as never)
-  c.tabs.sendMessage.mockResolvedValue(result as never)
-  if (frames) {
-    c.scripting.executeScript.mockImplementation((async (opts: unknown) => ('func' in (opts as object) ? frames : [])) as never)
-  }
+  const scans = frames ?? [{ frameId: 0, result }]
+  c.scripting.executeScript.mockImplementation((async (opts: unknown) => ('func' in (opts as object) ? scans : [])) as never)
   vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('cors'))))
   el = document.createElement('div')
   document.body.append(el)

@@ -15,6 +15,9 @@ const event = () => {
 
 export function installChrome() {
   const onStorage = event()
+  const areaEvents = (name: string) => ({
+    addListener: (l: Listener) => onStorage.addListener((changes, a) => a === name && l(changes)),
+  })
   const area = (name: string) => {
     let data: Record<string, unknown> = {}
     return {
@@ -32,6 +35,7 @@ export function installChrome() {
         data = { ...data, ...structuredClone(items) }
         onStorage.fire(changes, name)
       }),
+      onChanged: areaEvents(name),
       _data: () => data,
     }
   }

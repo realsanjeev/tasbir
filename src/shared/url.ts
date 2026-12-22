@@ -30,7 +30,7 @@ export function normalizeUrl(raw: string | null | undefined, base: string): stri
   }
 }
 
-export interface SrcsetEntry {
+interface SrcsetEntry {
   url: string
   score: number
   unit: 'w' | 'x'
@@ -222,6 +222,12 @@ export function parseContentDisposition(header: string | null): string | null {
   }
   const plain = /filename\s*=\s*(?:"([^"]+)"|([^;\r\n]+))/i.exec(header)
   return (plain?.[1] ?? plain?.[2])?.trim() || null
+}
+
+/** The name the server gives a fetched file: Content-Disposition, else the address it redirected to, else ''. */
+export function serverFilename(res: Response, url: string): string {
+  return parseContentDisposition(res.headers.get('content-disposition'))
+    ?? (res.url.startsWith('http') && res.url !== url ? filenameFromUrl(res.url, '') : '')
 }
 
 /** Server's own name, or a bare page number: use our fallback name. */

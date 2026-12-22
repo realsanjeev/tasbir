@@ -39,6 +39,7 @@ describe('zip builder', () => {
   it('computes standard IEEE 802.3 CRC-32', () => {
     expect(crc32(enc.encode('123456789'))).toBe(0xcbf43926)
     expect(crc32(new Uint8Array(0))).toBe(0)
+    expect(crc32(enc.encode('56789'), crc32(enc.encode('1234')))).toBe(0xcbf43926) // chunk by chunk
   })
 
   it('deduplicates filenames case-insensitively inside an archive', () => {
@@ -50,18 +51,14 @@ describe('zip builder', () => {
     expect(uniquifyZipName(used, 'readme')).toBe('readme (1)')
   })
 
-  it('builds a valid UTF-8 STORE ZIP archive', () => {
+  it('builds a valid UTF-8 STORE ZIP archive', async () => {
+    const entry = (name: string, bytes: Uint8Array<ArrayBuffer>) => ({ name, data: new Blob([bytes]), crc: crc32(bytes) })
     const { parts, size } = buildZip([
-      { name: 'hello.txt', data: enc.encode('Hello ZIP!') },
-      { name: 'फोटो-1.png', data: new Uint8Array([137, 80, 78, 71]) },
+      entry('hello.txt', enc.encode('Hello ZIP!')),
+      entry('फोटो-1.png', new Uint8Array([137, 80, 78, 71])),
     ])
-    const bytes = new Uint8Array(size)
-    let pos = 0
-    for (const p of parts) {
-      bytes.set(p, pos)
-      pos += p.byteLength
-    }
-    expect(pos).toBe(size)
+    const bytes = new Uint8Array(await new Blob(parts).arrayBuffer())
+    expect(bytes.byteLength).toBe(size)
     const extracted = readZipEntries(bytes)
     expect(dec.decode(extracted.get('hello.txt')!)).toBe('Hello ZIP!')
     expect([...extracted.get('फोटो-1.png')!]).toEqual([137, 80, 78, 71])

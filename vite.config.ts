@@ -1,5 +1,7 @@
 import { defineConfig } from 'vitest/config'
 
+const TARGET = ['chrome123', 'firefox153'] // keep in step with public/manifest.json
+
 // Two builds: `vite build` (popup + offscreen + ES-module service worker) and
 // `vite build --mode content` (content script as one IIFE; content scripts can't be ES modules).
 export default defineConfig(({ mode }) => ({
@@ -7,13 +9,13 @@ export default defineConfig(({ mode }) => ({
   build:
     mode === 'content'
       ? {
-          target: 'chrome123',
+          target: TARGET,
           emptyOutDir: false,
           lib: { entry: 'src/content/index.ts', formats: ['iife'], name: 'tasbir', fileName: () => 'content.js' },
         }
       : {
-          target: 'chrome123',
-          cssTarget: 'chrome123',
+          target: TARGET,
+          cssTarget: TARGET,
           rolldownOptions: {
             input: { popup: 'popup.html', offscreen: 'offscreen.html', welcome: 'welcome.html', sw: 'src/background/sw.ts' },
             output: { entryFileNames: '[name].js', chunkFileNames: 'chunks/[name]-[hash].js', assetFileNames: 'assets/[name]-[hash][extname]' },

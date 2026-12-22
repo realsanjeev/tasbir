@@ -1,6 +1,6 @@
 # Tasbir – Image & Document Downloader
 
-A Chrome / Chromium (Manifest V3) extension that finds the images and public documents on the page you're viewing and downloads them — from the popup, from a hover button, or from the right-click menu.
+A Manifest V3 extension for Chrome, other Chromium browsers and Firefox that finds the images and public documents on the page you're viewing and downloads them — from the popup, from a hover button, or from the right-click menu.
 
 ## Install (unpacked)
 
@@ -9,14 +9,16 @@ npm install
 npm run build        # → dist/
 ```
 
-Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick `dist/`. Requires Chrome 123 or newer.
+Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick `dist/`. Requires Chrome 123 or newer, or another browser built on it (Brave, Edge, Opera, Vivaldi, …).
+
+**Firefox 153 or newer** uses the same `dist/`: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and pick `dist/manifest.json`. It is removed when Firefox closes; a permanent install needs a build signed by [addons.mozilla.org](https://addons.mozilla.org/developers/).
 
 ## Use
 
 - **Popup** (toolbar icon): the **Images** and **Documents** tabs list what was detected, with a preview, type, dimensions, size (when the server allows it) and filename. Search and sort by name, type, size or dimensions; copy a link or open a resource in a new tab. Download one item, a selection, or everything, optionally as one `.zip`. **History** keeps the last 200 downloads with text and “Failed only” filters, cancel/retry controls, and retry-all-failed.
 - **In-page image button**: on for every site, including iframes. Hover an image (default ≥100×100 rendered px) and click the button in its corner (configurable). Turn it off for one site from the Images tab, or everywhere in Settings.
 - **Right-click**: download the image under the pointer, download a linked image/document, or open the popup.
-- **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D**. Change it, or set a shortcut for opening the popup (none by default), at `chrome://extensions/shortcuts`.
+- **Keyboard**: focus an image or a link containing one and press **Alt+Shift+D**. Change it, or set a shortcut for opening the popup (none by default), at `chrome://extensions/shortcuts` (Firefox: `about:addons` → gear icon → **Manage Extension Shortcuts**).
 - **Notifications**: one summary after a batch finishes (“X of Y saved, Z failed”), skipped while the popup is open. Disable it in Settings.
 
 The first install opens a short welcome page explaining the site access and the three save methods.
@@ -34,7 +36,8 @@ Hover button on/off, minimum image size, button corner, simultaneous downloads (
 | `npm run lint` | oxlint, warnings fail |
 | `npm test` | Vitest + jsdom unit tests (`tests/`) |
 | `npm run e2e` | E2E build + Playwright against the local fixture server (`e2e/`). First run: `npx playwright install chromium` |
-| `npm run zip` | Build and zip `dist/` |
+| `npm run e2e:firefox` | Build + smoke test in an installed Firefox (set `FIREFOX` to use another binary) |
+| `npm run zip` | Build, then pack one zip per store: `build/tasbir-chrome-<version>.zip` and `build/tasbir-firefox-<version>.zip` |
 
 ## Architecture
 
@@ -50,7 +53,8 @@ src/welcome/     first-run page styles/script; welcome.html at the root
 - **Content script** (`content.js`): declared for all sites and all frames, and re-injected on demand into tabs opened before install. Each frame exposes a scan function; the popup merges the frame results. Detectors cover `<img>`, `srcset`/`<picture>`, lazy attributes (`data-src`, `data-srcset`, `data-lazy`, `data-echo`, …), linked full-size images, CSS backgrounds plus `::before`/`::after` and `image-set()`, lazy background attributes, `og:image`/`twitter:image`/preload links, image inputs, SVG `<image>`, video posters, PDFs in `embed`/`object`/`iframe`, document links by extension/type/`download`, and viewer wrappers (pdf.js `?file=`, Google/Office viewers). Images are deduped across resized/re-encoded variants, keeping the highest-quality URL; documents are deduped by normalized URL. Inline `data:` payloads are capped at 8 MiB per merged scan.
 - **Service worker**: one download pipeline shared by the popup, hover button and context menus. The queue (3 at a time by default, configurable 1–6) lives in `storage.session`; history (capped at 200) in `storage.local`. Filenames come from Content-Disposition, then the URL, then the page title, with a MIME-derived extension, Windows-safe names, and a path-length budget. Completion checks the MIME type and deletes HTML login/error pages saved under an image name. Errors map to: `network`, `timeout`, `forbidden`, `expired` (403/404 on signed URLs), `not-found`, `server`, `rate-limited`, `wrong-type`, `unsupported-url`, `too-large`, `disk`, `cancelled`, `unknown`.
 - **ZIPs**: capped at 500 files / 1 GiB, fetched with a per-file 5-minute timeout and serialized body reads under the byte budget, with progress and cancel. ZIP32 overflow is guarded. A ZIP that exceeds a cap fails with “Too large for ZIP — download individually”.
-- **Message protocol** (`shared/types.ts → Msg`): `scan`, `downloadFocused`, `getShortcut`, `clearHistory`, `download`, `downloadZip`, `cancel`, `cancelAll`, `jobUpdate`. Every receiver validates messages with `isMsg()`, and the worker re-checks policy on every request. Popup state comes from `chrome.storage.onChanged`.
+- **Firefox**: one build serves both browsers; each uses its own `background` key in the manifest and ignores the other (it may list a warning about it). Where Firefox lacks a Chrome API, `sw.ts` checks for it: without `offscreen`, the background page hosts `offscreen.html` in a frame; without `downloads.onDeterminingFilename`, it reads the response headers first to name the file (one extra request per file); `data:` images are downloaded as blobs.
+- **Message protocol** (`shared/types.ts → Msg`): `downloadFocused`, `getShortcut`, `sitesChanged`, `clearHistory`, `download`, `downloadZip`, `cancel`, `cancelAll`, `jobUpdate`. Every receiver validates messages with `isMsg()`, and the worker re-checks policy on every request. Popup state comes from `chrome.storage.onChanged`.
 - **In-page button**: a single `<tasbir-overlay>` host with a **closed** shadow root and inline `!important` styles, so page CSS can't hide or restyle it. Only the button takes pointer events. Hit-testing uses `elementsFromPoint` and pierces open shadow roots; page DOM is never modified. Positioning is event-driven (`scroll`, `resize`, `ResizeObserver`, `MutationObserver`, plus a 250 ms fallback check), with `rAF` only while the target moves. SPA navigations reset it. Cross-origin images are downloaded by URL via `chrome.downloads`, never through a canvas.
 
 ## Permissions

@@ -6,10 +6,11 @@
   "scripts": {
     "build": "vite build && vite build --mode content",
     "typecheck": "tsc",
-    "lint": "oxlint --deny-warnings src tests e2e",
+    "lint": "oxlint --deny-warnings src tests e2e scripts",
     "test": "vitest run",
     "e2e": "npm run build && playwright test",
-    "zip": "npm run build && cd dist && zip -qr ../tasbir.zip ."
+    "e2e:firefox": "npm run build && node e2e/firefox.ts",
+    "zip": "npm run build && node scripts/zip.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

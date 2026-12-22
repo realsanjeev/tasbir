@@ -16,6 +16,9 @@ const img = (src: string, w = 400, h = 300) => {
   return sized(i, w, h)
 }
 
+/** The overlay sends a clicked download after the next frame. */
+const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+
 beforeEach(() => {
   document.body.replaceChildren()
 })
@@ -131,7 +134,10 @@ describe('overlay button', () => {
     const pageClick = vi.fn()
     document.addEventListener('click', pageClick)
     button.click()
+    expect(button.dataset.state).toBe('busy') // shown before the page search and the request
+    expect(c.runtime.sendMessage).not.toHaveBeenCalled()
     expect(pageClick).not.toHaveBeenCalled()
+    await painted()
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'download', origin: 'overlay',
       items: [{ url: `${PAGE}big.jpg`, kind: 'image', filename: 'big.jpg', pageUrl: PAGE }],
@@ -160,6 +166,7 @@ describe('overlay button', () => {
     expect(button.getAttribute('aria-label')).toBe('Download GIF')
 
     button.click()
+    await painted()
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'download', origin: 'overlay',
       items: [{ url: `${PAGE}funny.mp4`, kind: 'image', filename: 'funny.mp4', pageUrl: PAGE }],
@@ -175,6 +182,7 @@ describe('overlay button', () => {
 
     await hover([thumb])
     button.click()
+    await painted()
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'download', origin: 'overlay',
       items: [{ url: `${PAGE}gallery/photo.jpg`, kind: 'image', filename: 'photo.jpg', pageUrl: PAGE }],
@@ -185,6 +193,9 @@ describe('overlay button', () => {
     await hover([thumb])
     expect(button.dataset.state).toBe('busy')
     const ov = (window as unknown as { __ov: ReturnType<typeof startOverlay> }).__ov
+    button.click() // already downloading: not requested twice
+    await painted()
+    expect(c.runtime.sendMessage).toHaveBeenCalledTimes(1)
     ov.onJobUpdate({ url: `${PAGE}gallery/photo.jpg`, state: 'done' })
     expect(button.dataset.state).toBe('done')
 
@@ -213,6 +224,7 @@ describe('overlay button', () => {
     await hover([wc])
     expect(button.hidden).toBe(false)
     button.click()
+    await painted()
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'download', origin: 'overlay',
       items: [{ url: `${PAGE}shadow-pic.jpg`, kind: 'image', filename: 'shadow-pic.jpg', pageUrl: PAGE }],
@@ -336,6 +348,7 @@ describe('overlay button', () => {
     c.runtime.sendMessage.mockResolvedValueOnce(false as never)
     await hover([i])
     button.click()
+    await painted()
     await flush(2)
     expect(button.dataset.state).toBe('failed')
   })

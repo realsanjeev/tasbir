@@ -142,7 +142,6 @@ describe('policy and errors', () => {
 
 describe('isMsg', () => {
   it('accepts valid messages and rejects malformed ones', () => {
-    expect(isMsg({ type: 'scan', minSize: 10 })).toBe(true)
     expect(isMsg({ type: 'clearHistory' })).toBe(true)
     const item = { url: 'https://a/x.jpg', kind: 'image' as const, filename: 'x', pageUrl: 'https://a' }
     expect(isMsg({ type: 'download', origin: 'popup', items: [item] })).toBe(true)

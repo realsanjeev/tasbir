@@ -28,7 +28,7 @@ createServer((req, res) => {
   }
   if (p.startsWith('/img/')) return send(200, 'image/png', PNG)
   if (p.startsWith('/slow/')) {
-    setTimeout(() => send(200, 'image/png', PNG), 400)
+    setTimeout(() => send(200, 'image/png', PNG), Number(url.searchParams.get('ms') ?? 400))
     return
   }
   if (p === '/files/report.pdf') return send(200, 'application/pdf', PDF)

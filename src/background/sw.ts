@@ -1,15 +1,20 @@
 import { HISTORY_CAP, getSettings, isMsg, isPageFetch, isZipProgress, type DownloadError, type DownloadRequest, type Job, type Msg, type OffscreenMsg, type OffscreenZipResult, type ZipProgressMsg } from '../shared/types'
 import { fetchViaPage } from '../shared/pageFetch'
-import { DOC_IN_URL, IMAGE_IN_URL, LINK_EXTS, filenameFromUrl, mapInterrupt, mimeMatches, pickFilename, policyError, sanitizeFilename, sourceUrl } from '../shared/url'
+import { DOC_IN_URL, IMAGE_IN_URL, LINK_EXTS, filenameFromUrl, mapInterrupt, mimeMatches, pickFilename, policyError, sanitizeFilename, serverFilename, sourceUrl } from '../shared/url'
 
 // MV3 workers are suspended at will: the queue lives in storage.session, history in storage.local.
-// All read-modify-write of either goes through `serial` so concurrent events can't clobber each other.
-let lock: Promise<unknown> = Promise.resolve()
-function serial<T>(fn: () => Promise<T>): Promise<T> {
-  const run = lock.then(fn)
-  lock = run.catch(() => {})
-  return run
+// All read-modify-write goes through a lock so concurrent events can't clobber each other. History has its own:
+// saving it is the slowest step of finishing a file, and the next downloads shouldn't wait for it.
+function createLock() {
+  let lock: Promise<unknown> = Promise.resolve()
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = lock.then(fn)
+    lock = run.catch(() => {})
+    return run
+  }
 }
+const serial = createLock()
+const historySerial = createLock()
 
 /** Finished-but-not-yet-notified counts; the key is removed once the summary is shown. */
 interface BatchState {
@@ -27,10 +32,12 @@ function syncBadge(jobs: Job[]): void {
   void chrome.action.setBadgeText({ text }).catch(() => {})
 }
 
+/** Read, change and store the queue. `fn` returns null or false when it changed nothing: that skips rewriting the whole queue. */
 const withJobs = <T>(fn: (jobs: Job[]) => T) =>
   serial(async () => {
     const { jobs = [] } = (await chrome.storage.session.get('jobs')) as { jobs?: Job[] }
     const result = fn(jobs)
+    if (result === null || result === false) return result
     await chrome.storage.session.set({ jobs })
     syncBadge(jobs)
     return result
@@ -63,6 +70,35 @@ function compactForHistory(job: Job): Job {
   return { ...rest, ...(src && !src.startsWith('blob:') ? { src } : {}), url, pageUrl }
 }
 
+// Firefox has no offscreen documents, but its background is a page and can host the same document in a frame.
+const offscreenFrame = () => document.querySelector('iframe')
+
+async function hasOffscreen(url: string): Promise<boolean> {
+  if (!chrome.offscreen) return !!offscreenFrame()
+  return (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] })).length > 0
+}
+
+function createOffscreen(url: string): Promise<void> {
+  if (chrome.offscreen) {
+    return chrome.offscreen.createDocument({
+      url,
+      reasons: [chrome.offscreen.Reason.BLOBS],
+      justification: 'Bundle bulk downloads into a ZIP Blob URL so Chrome prompts at most once.',
+    })
+  }
+  return new Promise((resolve) => {
+    const frame = document.createElement('iframe')
+    frame.onload = () => resolve()
+    frame.src = url
+    document.body.append(frame)
+  })
+}
+
+async function closeOffscreen(): Promise<void> {
+  if (chrome.offscreen) await chrome.offscreen.closeDocument().catch(() => {})
+  else offscreenFrame()?.remove()
+}
+
 async function ensureOffscreen(): Promise<void> {
   while (offscreenClosing) await offscreenClosing
   if (offscreenCreating) {
@@ -70,17 +106,9 @@ async function ensureOffscreen(): Promise<void> {
     return
   }
   const url = chrome.runtime.getURL('offscreen.html')
-  if (typeof chrome.runtime.getContexts === 'function') {
-    const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] })
-    if (existing.length > 0) return
-  }
+  if (await hasOffscreen(url)) return
   if (!offscreenCreating) {
-    offscreenCreating = chrome.offscreen
-      .createDocument({
-        url: 'offscreen.html',
-        reasons: [chrome.offscreen.Reason.BLOBS],
-        justification: 'Bundle bulk downloads into a ZIP Blob URL so Chrome prompts at most once.',
-      })
+    offscreenCreating = createOffscreen(url)
       .catch((e: unknown) => {
         if (!(e instanceof Error && /single offscreen/i.test(e.message))) throw e
       })
@@ -94,12 +122,9 @@ async function ensureOffscreen(): Promise<void> {
 async function maybeCloseOffscreen(remaining: number | undefined): Promise<void> {
   if (remaining !== 0 || packing.size !== 0 || offscreenCreating) return
   if (!offscreenClosing) {
-    offscreenClosing = chrome.offscreen
-      .closeDocument()
-      .catch(() => {})
-      .finally(() => {
-        offscreenClosing = null
-      })
+    offscreenClosing = closeOffscreen().finally(() => {
+      offscreenClosing = null
+    })
   }
   await offscreenClosing
 }
@@ -283,11 +308,6 @@ async function packAndDownloadZip(job: Job, items: DownloadRequest[]): Promise<v
   }
 }
 
-export async function enqueueZip(items: DownloadRequest[], archiveName: string): Promise<void> {
-  const job = await createZipJob(items, archiveName)
-  if (job) await packAndDownloadZip(job, items)
-}
-
 export async function enqueue(items: DownloadRequest[], origin: Job['origin'], tabId?: number): Promise<void> {
   const rejected: Job[] = []
   const { googleOriginal } = await getSettings()
@@ -353,7 +373,7 @@ async function reconcile(): Promise<void> {
   })
   // The worker died mid-pack, but the offscreen page may still be packing (or holding the finished blob).
   if (orphanZips.length) {
-    if (!liveBlob) await chrome.offscreen.closeDocument().catch(() => {}) // nothing else needs it: frees everything
+    if (!liveBlob) await closeOffscreen() // nothing else needs it: frees everything
     else {
       // ponytail: a pack that already finished keeps its blob until the offscreen page closes; track blob per pack id if that matters.
       for (const id of orphanZips) {
@@ -367,23 +387,60 @@ async function reconcile(): Promise<void> {
   await pump()
 }
 
+/** Mark as many queued jobs as there are free slots as downloading; the caller starts them. */
+function claimNext(jobs: Job[], limit: number): Job[] {
+  // A ZIP still packing (zip: URL) isn't a Chrome download yet, so it doesn't take a slot.
+  const free = limit - jobs.filter((j) => j.state === 'downloading' && !j.url.startsWith('zip:')).length
+  const picked = jobs.filter((j) => j.state === 'queued').slice(0, Math.max(0, free))
+  for (const j of picked) j.state = 'downloading'
+  return picked
+}
+
 async function pump(): Promise<void> {
   const limit = (await getSettings()).concurrency
   const next = await withJobs((jobs) => {
-    // A ZIP still packing (zip: URL) isn't a Chrome download yet, so it doesn't take a slot.
-    const free = limit - jobs.filter((j) => j.state === 'downloading' && !j.url.startsWith('zip:')).length
-    const picked = jobs.filter((j) => j.state === 'queued').slice(0, Math.max(0, free))
-    for (const j of picked) j.state = 'downloading'
-    return picked
+    const picked = claimNext(jobs, limit)
+    return picked.length ? picked : null
   })
-  await Promise.all(next.map(start))
+  if (next) await Promise.all(next.map(start))
+}
+
+/**
+ * Firefox can't name a download that has already started (no onDeterminingFilename) and by itself ignores the server's
+ * name, so read the response headers first. Failures are left to the download itself, which reports them properly.
+ */
+async function nameUpFront(job: Job): Promise<string> {
+  const url = sourceOf(job)
+  let name = ''
+  let mime: string | undefined
+  try {
+    const res = await fetch(url, { credentials: 'include', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15_000) })
+    void res.body?.cancel().catch(() => {})
+    if (res.ok) {
+      name = serverFilename(res, url)
+      mime = res.headers.get('content-type') ?? undefined
+    }
+  } catch {
+    /* use the name from the page */
+  }
+  return chooseFilename(name, job, mime, (await getSettings()).folder)
 }
 
 async function start(job: Job): Promise<void> {
   starting.push(job)
   notify(job)
   try {
-    const downloadId = await chrome.downloads.download({ url: sourceOf(job), conflictAction: 'uniquify', saveAs: false })
+    let filename: string | undefined
+    if (!chrome.downloads.onDeterminingFilename) {
+      // Firefox refuses to download data: URLs.
+      if (sourceOf(job).startsWith('data:')) {
+        if (!(await startFromData(job, sourceOf(job)))) throw new Error('Could not read the data: URL')
+        return
+      }
+      filename = await nameUpFront(job)
+      if (!(await withJobs((jobs) => jobs.some((j) => j.id === job.id)))) return // cancelled meanwhile
+    }
+    const downloadId = await chrome.downloads.download({ url: sourceOf(job), ...(filename ? { filename } : {}), conflictAction: 'uniquify', saveAs: false })
     await withJobs((jobs) => {
       const j = jobs.find((x) => x.id === job.id)
       if (j) j.downloadId = downloadId
@@ -410,11 +467,15 @@ async function start(job: Job): Promise<void> {
 async function downloadViaPage(job: Job): Promise<boolean> {
   // A popup opened as a tab has its own tab id, so only the in-page button's id is the page's.
   const data = await fetchViaPage({ ...job, url: sourceOf(job) }, { tabId: job.origin === 'overlay' ? job.tabId : undefined })
-  if (!data || !mimeMatches(job.kind, /^data:([^;,]*)/.exec(data)?.[1], job.filename)) return false
+  return !!data && mimeMatches(job.kind, /^data:([^;,]*)/.exec(data)?.[1], job.filename) && startFromData(job, data)
+}
+
+/** Download a data: URL as a blob:. False when it couldn't be converted; true once started, or cancelled meanwhile. */
+async function startFromData(job: Job, data: string): Promise<boolean> {
   packing.add(job.id) // keeps the offscreen document open until it holds the blob
   const src: unknown = await ensureOffscreen()
     .then(() => chrome.runtime.sendMessage({ target: 'offscreen', type: 'toBlob', data } satisfies OffscreenMsg))
-    .catch((e) => console.warn('Page fallback failed', e))
+    .catch((e) => console.warn('Blob conversion failed', e))
     .finally(() => packing.delete(job.id))
   if (typeof src !== 'string') return false
   const alive = await withJobs((jobs) => {
@@ -440,18 +501,21 @@ async function discardWrongType(id: number): Promise<void> {
   await chrome.downloads.erase({ id }).catch((e) => console.warn('erase failed', id, e))
 }
 
-async function complete(match: (j: Job) => boolean, decide: (j: Job) => Job): Promise<Job | null> {
-  const job = await withJobs((jobs) => {
+/** Finish the matching job and start the next ones. `decide` can return null to keep the job in the queue, as changed by it. */
+async function complete(match: (j: Job) => boolean, decide: (j: Job) => Job | null): Promise<Job | null> {
+  const limit = (await getSettings()).concurrency
+  // Finishing a job and claiming the next one share one queue write.
+  const res = await withJobs((jobs) => {
     const i = jobs.findIndex(match)
     if (i < 0) return null
-    const [j] = jobs.splice(i, 1)
-    return decide(j!)
+    const job = decide(jobs[i]!)
+    if (!job) return { job, next: [] }
+    jobs.splice(i, 1)
+    return { job, next: claimNext(jobs, limit) }
   })
-  if (job) {
-    await finishMany([job])
-    await pump()
-  }
-  return job
+  if (!res?.job) return null
+  await Promise.all([finishMany([res.job]), ...res.next.map(start)])
+  return res.job
 }
 
 async function recordBatch(done: Job[]): Promise<void> {
@@ -472,7 +536,7 @@ async function recordBatch(done: Job[]): Promise<void> {
 async function maybeNotifyBatch(): Promise<void> {
   const batch = await serial(async () => {
     const { batch, jobs = [] } = (await chrome.storage.session.get([batchKey, 'jobs'])) as { batch?: BatchState; jobs?: Job[] }
-    if (!batch || jobs.some(active)) return null
+    if (!batch || finishing || jobs.some(active)) return null
     await chrome.storage.session.remove(batchKey)
     return batch
   })
@@ -503,13 +567,21 @@ function dropSuperseded(history: Job[]): Job[] {
   })
 }
 
+/** finishMany() calls not yet counted in the batch; the last one sends the summary. */
+let finishing = 0
+
 async function finishMany(done: Job[]): Promise<void> {
-  const entries = done.map(compactForHistory).toReversed()
-  await serial(async () => {
-    const { history = [] } = (await chrome.storage.local.get('history')) as { history?: Job[] }
-    await chrome.storage.local.set({ history: dropSuperseded([...entries, ...history]).slice(0, HISTORY_CAP) })
-  })
-  await recordBatch(done)
+  finishing++
+  try {
+    const entries = done.map(compactForHistory).toReversed()
+    await historySerial(async () => {
+      const { history = [] } = (await chrome.storage.local.get('history')) as { history?: Job[] }
+      await chrome.storage.local.set({ history: dropSuperseded([...entries, ...history]).slice(0, HISTORY_CAP) })
+    })
+    await recordBatch(done)
+  } finally {
+    finishing--
+  }
   for (const j of done) notify(j)
   await maybeNotifyBatch()
 }
@@ -533,21 +605,20 @@ export async function onChanged(delta: chrome.downloads.DownloadDelta): Promise<
   // Refused (403, or a web page instead of the file): often hotlink protection, so try once more through the page.
   // Expired signed links are not retried.
   // ponytail: each file is refused once first; remember refusing hosts if that round trip ever matters.
-  const refused = await withJobs((jobs) => {
-    const j = jobs.find(ours)
-    if (!j || sourceOf(j).startsWith('blob:')) return null // a blob: is already the second attempt, or a ZIP
+  const refused: { job: Job; judged: Job }[] = []
+  const job = await complete(ours, (j) => {
     const judged = judge(j)
-    if (judged.error !== 'forbidden' && judged.error !== 'wrong-type') return null
+    // A blob: is already the second attempt, or a ZIP.
+    if (sourceOf(j).startsWith('blob:') || (judged.error !== 'forbidden' && judged.error !== 'wrong-type')) return judged
     delete j.downloadId
-    return { job: { ...j }, judged }
+    refused.push({ job: { ...j }, judged })
+    return null
   })
-  if (refused) {
-    if (refused.judged.error === 'wrong-type') await discardWrongType(delta.id)
-    if (await downloadViaPage(refused.job)) await chrome.downloads.erase({ id: delta.id }).catch(() => {}) // drop the refused attempt from Chrome's list
-    else await complete((j) => j.id === refused.job.id, () => refused.judged)
-    return
+  for (const r of refused) {
+    if (r.judged.error === 'wrong-type') await discardWrongType(delta.id)
+    if (await downloadViaPage(r.job)) await chrome.downloads.erase({ id: delta.id }).catch(() => {}) // drop the refused attempt from Chrome's list
+    else await complete((j) => j.id === r.job.id, () => r.judged)
   }
-  const job = await complete(ours, judge)
   if (job?.error === 'wrong-type') await discardWrongType(delta.id)
   if (job) await releaseBlob(sourceOf(job))
 }
@@ -611,9 +682,7 @@ function createMenus(): void {
 }
 
 /** Remove and recreate the item menus (install/update/startup). */
-export function installMenus(): void {
-  chrome.contextMenus.removeAll(() => createMenus())
-}
+const installMenus = () => chrome.contextMenus.removeAll(createMenus)
 
 export function chooseFilename(chromeName: string, job: Job, mime: string | undefined, folder: string): string {
   // Chrome gives blob: URLs a random UUID filename; always use our chosen archive name instead.
@@ -677,7 +746,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {
   }
   if (msg.type === 'clearHistory') {
     if (!isExtensionPage(sender)) return
-    serial(() => chrome.storage.local.set({ history: [] })).then(() => respond(true), () => respond(false))
+    historySerial(() => chrome.storage.local.set({ history: [] })).then(() => respond(true), () => respond(false))
     return true
   }
   if (msg.type === 'downloadZip') {
@@ -705,9 +774,18 @@ chrome.runtime.onInstalled.addListener((details) => {
   }
 })
 chrome.runtime.onStartup.addListener(() => installMenus())
+// Content scripts don't listen to storage.local themselves (see content/index.ts).
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.sites) return
+  void chrome.tabs.query({}).then((tabs) => {
+    for (const { id } of tabs) {
+      if (id !== undefined) chrome.tabs.sendMessage(id, { type: 'sitesChanged' } satisfies Msg).catch(() => {}) // no content script there
+    }
+  })
+})
 chrome.downloads.onChanged.addListener((d) => void onChanged(d))
 chrome.downloads.onErased.addListener((id) => void onErased(id))
-chrome.downloads.onDeterminingFilename.addListener(onDeterminingFilename)
+chrome.downloads.onDeterminingFilename?.addListener(onDeterminingFilename)
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== 'download-image' || tab?.id === undefined) return
   const tabId = tab.id

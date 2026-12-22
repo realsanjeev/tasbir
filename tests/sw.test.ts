@@ -16,6 +16,11 @@ const finishDownload = async (id: number, state: 'complete' | 'interrupted', err
   await sw.onChanged({ id, state: { current: state } } as chrome.downloads.DownloadDelta)
   await flush()
 }
+/** Ask for a ZIP the way the popup does. */
+const enqueueZip = async (items: DownloadRequest[], archiveName: string) => {
+  c.runtime.onMessage.fire({ type: 'downloadZip', items, archiveName }, { id: 'ext' }, () => {})
+  await flush()
+}
 
 beforeEach(async () => {
   vi.resetModules()
@@ -36,6 +41,20 @@ describe('download queue', () => {
     expect(c.downloads.download.mock.calls[3]![0]).toMatchObject({ url: 'https://example.com/img/4.jpg', conflictAction: 'uniquify' })
     const [done] = await history()
     expect(done).toMatchObject({ url: 'https://example.com/img/1.jpg', state: 'done', bytes: 1234 })
+  })
+
+  it('leaves the stored queue alone when a download is not ours, and writes it twice per finished file', async () => {
+    await sw.enqueue([1, 2, 3, 4].map((n) => req(n)), 'popup')
+    await flush()
+    const queueWrites = () => c.storage.session.set.mock.calls.filter(([items]) => 'jobs' in items).length
+    const before = queueWrites()
+    await sw.onChanged({ id: 999, state: { current: 'complete' } } as chrome.downloads.DownloadDelta)
+    await flush()
+    expect(queueWrites()).toBe(before)
+
+    await finishDownload(1, 'complete')
+    expect((await jobs()).map((j) => j.downloadId)).toEqual([2, 3, 4])
+    expect(queueWrites()).toBe(before + 2) // finished + next claimed, then the new download's id
   })
 
   it('honours the simultaneous-download setting', async () => {
@@ -239,7 +258,7 @@ describe('Google original size', () => {
 
   it('packs the original into a ZIP', async () => {
     c.runtime.sendMessage.mockImplementation((async () => ({ ok: false, failed: [], error: 'not-found', remaining: 0 })) as never)
-    await sw.enqueueZip([req(1, { url: thumb }), req(2)], 'Album.zip')
+    await enqueueZip([req(1, { url: thumb }), req(2)], 'Album.zip')
     const pack = (c.runtime.sendMessage.mock.calls as unknown[][]).find(([m]) => (m as { type?: string }).type === 'packZip')
     expect((pack![0] as { items: DownloadRequest[] }).items.map((i) => i.url))
       .toEqual(['https://lh3.googleusercontent.com/abc123=s0', 'https://example.com/img/2.jpg'])
@@ -380,7 +399,7 @@ describe('runtime messages and commands', () => {
       return true
     }) as never)
 
-    await sw.enqueueZip([req(1), req(2)], 'Reddit Pics')
+    await enqueueZip([req(1), req(2)], 'Reddit Pics')
     await flush()
     expect(c.offscreen.createDocument).toHaveBeenCalledTimes(1)
     expect(c.downloads.download).toHaveBeenCalledWith(expect.objectContaining({ url: 'blob:chrome-extension://ext/abc', filename: 'Albums/Reddit Pics.zip' }))
@@ -554,7 +573,7 @@ describe('runtime messages and commands', () => {
       return true
     }) as never)
 
-    await sw.enqueueZip([req(1)], 'Big')
+    await enqueueZip([req(1)], 'Big')
     await flush()
     const h = await history()
     expect(h.find((j) => j.filename === 'Big.zip')).toMatchObject({ state: 'failed', error: 'too-large', url: '' })
@@ -572,6 +591,16 @@ describe('runtime messages and commands', () => {
     expect(c.action.setBadgeText).toHaveBeenLastCalledWith({ text: '1' })
     await finishDownload(3, 'complete')
     expect(c.action.setBadgeText).toHaveBeenLastCalledWith({ text: '' })
+  })
+
+  it('tells open tabs when a per-site switch changes, but not when history does', async () => {
+    c.tabs.query.mockResolvedValue([{ id: 3 }, { id: 5 }] as never)
+    await c.storage.local.set({ history: [] })
+    await flush()
+    expect(c.tabs.sendMessage).not.toHaveBeenCalled()
+    await c.storage.local.set({ sites: { 'https://example.com': false } })
+    await flush()
+    expect(c.tabs.sendMessage.mock.calls).toEqual([[3, { type: 'sitesChanged' }], [5, { type: 'sitesChanged' }]])
   })
 
   it('installs context menus and opens the welcome page only on install', async () => {
@@ -634,6 +663,27 @@ describe('runtime messages and commands', () => {
       title: 'Tasbir finished',
       message: '2 of 2 saved.',
     }))
+  })
+
+  it('counts files that finish at the same moment in one summary, without the queue waiting for the history', async () => {
+    await sw.enqueue([1, 2, 3].map((n) => req(n)), 'popup')
+    await flush()
+    // Hold the first save so the other two files finish while it is still running.
+    const save = c.storage.local.set.getMockImplementation()!
+    const gate = Promise.withResolvers<void>()
+    c.storage.local.set.mockImplementationOnce(async (items) => {
+      await gate.promise
+      return save(items)
+    })
+    const finished = Promise.all([1, 2, 3].map((id) => finishDownload(id, 'complete')))
+    await flush()
+    expect(await jobs()).toEqual([]) // the queue doesn't wait for the history
+    expect(c.notifications.create).not.toHaveBeenCalled()
+    gate.resolve()
+    await finished
+    expect((await history()).map((j) => j.downloadId).sort()).toEqual([1, 2, 3])
+    expect(c.notifications.create).toHaveBeenCalledTimes(1)
+    expect(c.notifications.create).toHaveBeenCalledWith(expect.objectContaining({ message: '3 of 3 saved.' }))
   })
 
   it('does not notify for a single download or for in-page button downloads', async () => {
@@ -717,7 +767,7 @@ describe('runtime messages and commands', () => {
       return 88
     })
 
-    await sw.enqueueZip([req(1), req(2)], 'Retry')
+    await enqueueZip([req(1), req(2)], 'Retry')
     await flush()
     expect(packAttempts).toBe(2)
     expect(c.offscreen.createDocument).toHaveBeenCalledTimes(2)
@@ -738,7 +788,7 @@ describe('runtime messages and commands', () => {
       }
       return true
     }) as never)
-    await sw.enqueueZip([req(1), req(2)], 'Crash')
+    await enqueueZip([req(1), req(2)], 'Crash')
     await flush()
     expect(midPackAttempts).toBe(1)
     expect((await history())[0]).toMatchObject({ filename: 'Crash.zip', state: 'failed', error: 'unknown' })
@@ -753,16 +803,50 @@ describe('runtime messages and commands', () => {
       return true
     }) as never)
     c.downloads.download.mockRejectedValueOnce(new Error('FILE_NO_SPACE'))
-    await sw.enqueueZip([req(1), req(2)], 'NoSpace')
+    await enqueueZip([req(1), req(2)], 'NoSpace')
     await flush()
     expect((await history())[0]).toMatchObject({ filename: 'NoSpace.zip', state: 'failed', error: 'disk' })
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/fail-dl' })
 
     // Immediately erased ZIP download marks the job cancelled and revokes the blob.
     c.downloads.download.mockImplementationOnce(async () => 91)
-    await sw.enqueueZip([req(1), req(2)], 'ErasedFast')
+    await enqueueZip([req(1), req(2)], 'ErasedFast')
     await flush()
     expect((await history())[0]).toMatchObject({ filename: 'ErasedFast.zip', state: 'failed', error: 'cancelled' })
     expect(c.runtime.sendMessage).toHaveBeenCalledWith({ target: 'offscreen', type: 'revokeBlob', url: 'blob:chrome-extension://ext/fail-dl' })
+  })
+})
+
+describe('in Firefox', () => {
+  beforeEach(async () => {
+    vi.resetModules()
+    c = installChrome()
+    Object.assign(c.downloads, { onDeterminingFilename: undefined })
+    Object.assign(c, { offscreen: undefined })
+    await c.storage.sync.set({ settings: { folder: 'Pics' } })
+    sw = await import('../src/background/sw')
+    await flush()
+  })
+
+  it('names the file up front from the response headers, or from the page when the request fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/1.')) return new Response('x', { headers: { 'content-disposition': 'attachment; filename="Sunset.jpg"' } })
+      throw new TypeError('blocked')
+    }))
+    await sw.enqueue([req(1), req(2)], 'popup')
+    await flush()
+    expect(c.downloads.download.mock.calls.map(([o]) => (o as { filename?: string }).filename).sort()).toEqual(['Pics/2.jpg', 'Pics/Sunset.jpg'])
+  })
+
+  it('does not start a download that was cancelled while its name was being looked up', async () => {
+    let answer: (r: Response) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve })))
+    await Promise.all([sw.enqueue([req(1)], 'popup'), flush().then(async () => {
+      await sw.cancelJob((await jobs())[0]!.id)
+      answer(new Response('x'))
+    })])
+    await flush()
+    expect(c.downloads.download).not.toHaveBeenCalled()
+    expect((await history())[0]).toMatchObject({ state: 'failed', error: 'cancelled' })
   })
 })

@@ -1,7 +1,7 @@
 import { MAX_RESOURCES, type Resource, type ScanResult } from '../shared/types'
 
 /** One `chrome.scripting.executeScript` result: the scan returned by a frame, or null when the frame has no scanner. */
-export interface FrameScanResult {
+interface FrameScanResult {
   frameId?: number
   result?: unknown
 }

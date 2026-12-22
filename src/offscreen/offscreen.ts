@@ -7,8 +7,8 @@ import {
   type PageFetchMsg,
   type ZipProgressMsg,
 } from '../shared/types'
-import { filenameFromUrl, mapHttpStatus, mimeMatches, parseContentDisposition, pickFilename, policyError } from '../shared/url'
-import { buildZip, uniquifyZipName, ZIP_TOO_LARGE, type ZipEntry } from '../shared/zip'
+import { mapHttpStatus, mimeMatches, pickFilename, policyError, serverFilename } from '../shared/url'
+import { buildZip, crc32, uniquifyZipName, ZIP_TOO_LARGE, type ZipEntry } from '../shared/zip'
 
 const FETCH_CONCURRENCY = 6
 const FETCH_TIMEOUT_MS = 5 * 60_000
@@ -18,7 +18,7 @@ const activeBlobs = new Set<string>()
 const packAborts = new Map<string, AbortController>()
 let inFlight = 0
 
-export interface PackZipOptions {
+interface PackZipOptions {
   id?: string
   maxBytes?: number
   onProgress?: (done: number, total: number) => void
@@ -32,17 +32,19 @@ interface PackContext {
 }
 
 type ItemOutcome =
-  | { ok: true; name: string; data: Uint8Array<ArrayBuffer>[] }
+  | ({ ok: true } & ZipEntry)
   | { ok: false; item: DownloadRequest; error: DownloadError }
 
-/** Read a response body against the shared archive budget; never buffers past the cap. */
-async function readBody(res: Response, ctx: PackContext): Promise<Uint8Array<ArrayBuffer>[]> {
+/** Read a response body against the shared archive budget; never buffers past the cap. The checksum is computed on the way. */
+async function readBody(res: Response, ctx: PackContext): Promise<Pick<ZipEntry, 'data' | 'crc'>> {
   const chunks: Uint8Array<ArrayBuffer>[] = []
   let size = 0
+  let crc = 0
   const take = (chunk: Uint8Array<ArrayBuffer>) => {
     size += chunk.byteLength
     ctx.bytes += chunk.byteLength
     if (ctx.bytes > ctx.maxBytes) throw TOO_LARGE
+    crc = crc32(chunk, crc)
     chunks.push(chunk)
   }
   const reader = res.body?.getReader()
@@ -56,7 +58,7 @@ async function readBody(res: Response, ctx: PackContext): Promise<Uint8Array<Arr
     await reader?.cancel().catch(() => {})
     throw e
   }
-  return chunks // buildZip takes chunks directly: no joined copy of each file
+  return { data: new Blob(chunks), crc } // the browser stores Blobs outside this page's memory, on disk if need be
 }
 
 async function fetchOne(item: DownloadRequest, ctx: PackContext): Promise<ItemOutcome> {
@@ -83,16 +85,13 @@ async function fetchOne(item: DownloadRequest, ctx: PackContext): Promise<ItemOu
     }
     if (!res.ok) return { ok: false, item, error: mapHttpStatus(res.status, item.url) }
     const mime = res.headers.get('content-type') ?? undefined
-    const cdName = parseContentDisposition(res.headers.get('content-disposition')) ?? ''
-    const redirectedName = !cdName && res.url.startsWith('http') && res.url !== item.url ? filenameFromUrl(res.url, '') : ''
-    const chosen = pickFilename(cdName || redirectedName, item.filename, mime)
+    const chosen = pickFilename(serverFilename(res, item.url), item.filename, mime)
     if (!mimeMatches(item.kind, mime, chosen) && !(res.url && mimeMatches(item.kind, mime, res.url))) {
       return { ok: false, item, error: 'wrong-type' }
     }
     const length = Number(res.headers.get('content-length'))
     if (Number.isFinite(length) && length > 0 && ctx.bytes + length > ctx.maxBytes) throw TOO_LARGE
-    const data = await readBody(res, ctx)
-    return { ok: true, name: chosen, data }
+    return { ok: true, name: chosen, ...(await readBody(res, ctx)) }
   } catch (e) {
     if (e === TOO_LARGE) return { ok: false, item, error: 'too-large' }
     if (ctx.signal.aborted) return { ok: false, item, error: 'cancelled' }
@@ -145,7 +144,7 @@ export async function packZip(items: DownloadRequest[], options: PackZipOptions 
     const entries: ZipEntry[] = []
     for (const r of results) {
       if (!r) continue
-      if (r.ok) entries.push({ name: uniquifyZipName(used, r.name), data: r.data })
+      if (r.ok) entries.push({ name: uniquifyZipName(used, r.name), data: r.data, crc: r.crc })
       else failed.push({ item: r.item, error: r.error })
     }
 
@@ -215,3 +214,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, respond) => {
   )
   return true
 })
+
+// In Firefox this document is a frame of the background page, which is suspended after 30 s without events, however busy
+// the frame is. The worker removes the frame once no work or blob is left, which ends this too.
+if (window !== top) setInterval(() => void chrome.runtime.sendMessage({ type: 'keepalive' }).catch(() => {}), 5000)

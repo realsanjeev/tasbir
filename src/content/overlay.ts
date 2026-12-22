@@ -2,7 +2,7 @@ import { ERROR_TEXT, type DownloadError, type JobState, type Msg, type Settings 
 import { filenameFromUrl, policyError } from '../shared/url'
 import { bestImageUrl, bestPageImageUrl } from './detect'
 
-export interface Target {
+interface Target {
   el: Element
   url: string
 }
@@ -439,19 +439,33 @@ export function startOverlay(initial: Settings) {
     }, { signal: ac.signal })
   }
 
+  const inFlight = (url: string) => {
+    const state = states.get(url)?.state
+    return state === 'queued' || state === 'downloading'
+  }
+
   function download(): boolean {
     if (!target) return false
-    const url = bestPageImageUrl(target.el) ?? target.url // re-read & upgrade to highest-res page variant
-    const t = target
-    t.url = url
-    resolvedUrls.set(t.el, { raw: targetRawUrl || url, url })
-    const prev = states.get(url)?.state
-    if (prev === 'queued' || prev === 'downloading') return true
-    states.set(url, { state: 'queued' })
+    const { el, url: shown } = target
+    const raw = targetRawUrl
+    if (inFlight(shown)) return true
+    states.set(shown, { state: 'queued' })
     render()
-    void requestDownload(url).catch(() => false).then((ok) => {
-      if (ok !== true) onJobUpdate({ url, state: 'failed', error: 'unknown' })
-    })
+    // Searching a big gallery takes a while: let the busy state paint first.
+    requestAnimationFrame(() => setTimeout(() => {
+      const url = bestPageImageUrl(el) ?? shown // re-read & upgrade to highest-res page variant
+      resolvedUrls.set(el, { raw, url })
+      if (url !== shown) {
+        states.delete(shown)
+        if (target?.el === el && targetRawUrl === raw) target.url = url
+        if (inFlight(url)) return render()
+        states.set(url, { state: 'queued' })
+        render()
+      }
+      void requestDownload(url).catch(() => false).then((ok) => {
+        if (ok !== true) onJobUpdate({ url, state: 'failed', error: 'unknown' })
+      })
+    }))
     return true
   }
 

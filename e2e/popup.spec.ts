@@ -105,8 +105,9 @@ test('a successful retry replaces the failed history entry', async ({ context, s
   await popup.getByRole('tab', { name: 'History' }).click()
   await expect(popup.getByRole('listitem')).toContainText('Network error')
   await popup.getByRole('button', { name: 'Retry downloading plain.png' }).click()
+  // Wait for the new entry first: until the retry shows up, the old one alone also counts as one row.
+  await expect(popup.getByRole('listitem').filter({ hasText: 'Downloaded' })).toHaveCount(1)
   await expect(popup.getByRole('listitem')).toHaveCount(1)
-  await expect(popup.getByRole('listitem')).toContainText('Downloaded')
 })
 
 test('downloads hotlink-protected images through the page, one by one and as a ZIP', async ({ context, sw }) => {
