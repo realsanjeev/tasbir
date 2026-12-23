@@ -255,7 +255,7 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
               checked={settings.googleOriginal}
               onChange={(e) => persist(save({ googleOriginal: e.target.checked }))}
             />
-            Save Google images (Photos, Drive, Blogger) at original size
+            Save Google (Photos, Drive, Blogger) and Facebook images at original size
           </label>
         </div>
         <div className="field check">

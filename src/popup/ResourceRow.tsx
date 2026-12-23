@@ -63,6 +63,7 @@ export const Row = memo(function Row(props: {
   checked: boolean
   busy: boolean
   meta: string
+  title: string
   job: Job | undefined
   progress: [number, number] | undefined
   onCheck: (url: string) => void
@@ -91,7 +92,7 @@ export const Row = memo(function Row(props: {
         aria-label={`Select ${r.filename}`}
       />
       <div className="row-content">
-        <label className="row-label" htmlFor={checkId}>
+        <label className="row-label" htmlFor={checkId} title={props.title}>
           <Thumb resource={r} onDims={props.onDims} loadPreview={props.loadPreview} />
           <div className="meta">
             <div className="name" title={r.url}>{r.filename}</div>

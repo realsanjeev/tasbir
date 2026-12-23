@@ -159,6 +159,10 @@ export function googleOriginalUrl(url: string): string {
   return u.href
 }
 
+/** Facebook's image server scales down to `ctp`, which its signature doesn't cover; without it comes the size in `cstp`. */
+const facebookOriginalUrl = (url: string): string =>
+  /^https:\/\/[^/?#]+\.fbcdn\.net\/[^#]*[?&]cstp=/i.test(url) ? url.replace(/&ctp=[^&]*/, '') : url
+
 /** The URL to actually download for a link the page shows. */
 export function sourceUrl(url: string, googleOriginal: boolean): string {
   // Dropbox share links open a preview page; dl=1 asks for the file itself.
@@ -167,7 +171,7 @@ export function sourceUrl(url: string, googleOriginal: boolean): string {
     u.searchParams.set('dl', '1')
     return u.href
   }
-  return googleOriginal ? googleOriginalUrl(url) : url
+  return googleOriginal ? facebookOriginalUrl(googleOriginalUrl(url)) : url
 }
 
 /** Policy check the service worker runs on every request, whatever the sender claims. */

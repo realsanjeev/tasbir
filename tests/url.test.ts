@@ -345,6 +345,13 @@ describe('sourceUrl', () => {
     }
     expect(sourceUrl('https://lh3.googleusercontent.com/a=s96', true)).toBe('https://lh3.googleusercontent.com/a=s0')
   })
+
+  it('asks Facebook for the full size, leaving the rest of the signed address as it is', () => {
+    const tile = 'https://scontent-a.xx.fbcdn.net/v/t39/1_n.jpg?stp=dst-jpg_tt6&cstp=mx2048x1152&ctp=s590x590&_nc_gid=A%2Dz&oh=00_x&oe=1'
+    expect(sourceUrl(tile, true)).toBe(tile.replace('&ctp=s590x590', ''))
+    expect(sourceUrl(tile, false)).toBe(tile)
+    for (const url of [tile.replace('fbcdn.net', 'example.com'), tile.replace('cstp=mx2048x1152&', '')]) expect(sourceUrl(url, true)).toBe(url)
+  })
 })
 
 describe('googleOriginalUrl', () => {

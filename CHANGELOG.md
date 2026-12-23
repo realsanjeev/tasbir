@@ -15,9 +15,11 @@
 - Toolbar badge with the active queue count.
 - One-per-batch completion notification with a Settings toggle.
 - Right-click menus for images, links and opening the popup.
-- Firefox 153+ support, from the same build as Chrome.
+- Firefox 153+ support, built to `dist-firefox/` from the same code as Chrome.
 - Google Drive folders: images and documents are listed by name in list and grid view and download as the original files.
 - Dropbox share links download the file instead of its preview page.
+- Instagram and Facebook: a card in the popup previews the multi-photo post on screen, and its “Download post” button saves the photos as one ZIP. When the page holds only part of a post, the photos you view (by swiping, or in Facebook's photo viewer) are added. For Facebook posts, “Download post” first gets every photo at full size from its photo page, including the ones behind “+N”, without opening the viewer.
+- Facebook images are downloaded at full size instead of the size shown; the setting for Google images covers both.
 - Optional shortcut to open the popup, unset by default so it can’t clash with Chrome’s own.
 - First-run welcome page explaining site access and the save methods.
 - Configurable simultaneous downloads (1–6), settings reset, and clear-per-site-off-list.
@@ -26,6 +28,7 @@
 
 ### Changed
 
+- Popup: images are shown as a grid of large previews (a button switches to the list), the download button and ZIP progress stay in a bar at the bottom, and the size and type filters are behind a filter button. Rescan and Settings are icons at the top.
 - Faster: finished downloads no longer make every open page process the download history; the in-page button reacts at once on pages with thousands of images; downloads wait less for the queue and history to be saved; name sorting and the History tab redraw faster; big ZIPs are saved right after the last file arrives.
 - `chrome.downloads.onErased` is handled; erased downloads no longer leave stuck queue entries.
 - Start failures are mapped to URL, disk, or network errors instead of always “unsupported URL”.

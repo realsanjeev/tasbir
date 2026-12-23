@@ -423,7 +423,7 @@ export function startOverlay(initial: Settings) {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && target) reset()
   }, on)
-  ;(globalThis as { navigation?: EventTarget }).navigation?.addEventListener('navigatesuccess', reset, on)
+  navigation.addEventListener('navigatesuccess', reset, on)
 
   // Our button is not inside the page's link, so it can't activate it; stopping propagation keeps
   // page-level delegated handlers (lightboxes, drag, shortcuts) from seeing our clicks either.

@@ -26,5 +26,6 @@ export function mergeScans(results: readonly FrameScanResult[]): ScanResult | nu
     resources.push(r)
   }
   const skippedData = scans.some((scan) => scan.skippedData)
-  return { page: scans[0]!.page, resources: resources.slice(0, MAX_RESOURCES), ...(skippedData ? { skippedData: true } : {}) }
+  const { page, post } = scans[0]!
+  return { page, resources: resources.slice(0, MAX_RESOURCES), ...(skippedData ? { skippedData: true } : {}), ...(post ? { post } : {}) }
 }

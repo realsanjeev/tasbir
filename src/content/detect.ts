@@ -597,7 +597,7 @@ const driveFiles: Detector = ({ doc }) => {
     const filename = el.textContent.trim()
     const kind = IMAGE_EXT.test(filename) ? 'image' : DOC_EXT.test(filename) ? 'document' : null
     // Drive can keep the previous folder in the page, hidden.
-    if (!kind || !/^[\w-]+$/.test(id) || el.checkVisibility?.() === false) continue
+    if (!kind || !/^[\w-]+$/.test(id) || !el.checkVisibility()) continue
     const cand: Candidate = { url: driveFileUrl(id, doc.URL), kind, filename }
     if (kind === 'image') cand.poster = `https://drive.google.com/thumbnail?id=${id}&sz=w200`
     out.push(cand)

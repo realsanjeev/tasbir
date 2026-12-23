@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && vite build --mode content",
+    "build": "vite build && vite build --mode content && node scripts/split.ts",
     "typecheck": "tsc",
     "lint": "oxlint --deny-warnings src tests e2e scripts",
     "test": "vitest run",

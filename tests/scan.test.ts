@@ -34,6 +34,12 @@ describe('mergeScans', () => {
     })
   })
 
+  it('keeps the post of the top frame', () => {
+    const post = { photos: [resource('https://example.com/1.jpg'), resource('https://example.com/2.jpg')], complete: true }
+    expect(mergeScans([{ frameId: 1, result: child }, { frameId: 0, result: { ...top, post } }])?.post).toEqual(post)
+    expect(mergeScans([{ frameId: 0, result: top }])).not.toHaveProperty('post')
+  })
+
   it('ignores results without a scan and returns null when nothing is usable', () => {
     expect(mergeScans([])).toBeNull()
     expect(mergeScans([{ frameId: 0, result: null }, { frameId: 1, result: {} }])).toBeNull()

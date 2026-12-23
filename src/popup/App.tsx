@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { DEFAULT_SETTINGS, ERROR_TEXT, MAX_ZIP_FILES, type Job, type Msg, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
+import { DEFAULT_SETTINGS, ERROR_TEXT, MAX_ZIP_FILES, type Job, type Msg, type Post, type Resource, type ScanResult, type Settings, type Sites } from '../shared/types'
 import { fetchViaPage } from '../shared/pageFetch'
 import { DOC_EXT, archiveFilename } from '../shared/url'
 import { fileType, formatBytes, hostOf } from './format'
 import { HistoryPanel } from './HistoryPanel'
 import { showDownload, targetTabId, useStored } from './hooks'
 import { Icon } from './Icon'
-import { Row } from './ResourceRow'
+import { Row, Thumb } from './ResourceRow'
 import { mergeScans } from './scan'
 import { SettingsPanel, type SettingsSave } from './SettingsPanel'
 
@@ -46,11 +46,27 @@ async function scanTab(tabId: number): Promise<ScanResult> {
   return merged
 }
 
+/** Have the page's content script ask the site for the whole post; null when it can't. */
+async function fetchPost(tabId: number, post: Post): Promise<Post | null> {
+  try {
+    const [top] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (p: Post) => (globalThis as typeof globalThis & { __tasbirFetchPost?: (post: Post) => Promise<Post> }).__tasbirFetchPost?.(p) ?? null,
+      args: [post],
+    })
+    return top?.result ?? null
+  } catch {
+    return null // tab closed or navigated away
+  }
+}
+
 function isSmall(r: Resource, dims: Record<string, [number, number]>): boolean {
   const w = r.width || dims[r.url]?.[0] || 0
   const h = r.height || dims[r.url]?.[1] || 0
   return (w > 0 && w < SMALL_IMAGE_PX) || (h > 0 && h < SMALL_IMAGE_PX)
 }
+
+const FETCHING_POST = 'Getting the full-size photos… Keep this window open.'
 
 /** Shared: localeCompare() with options builds a new collator for every comparison. */
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -65,8 +81,8 @@ const canProbeHead = (r: Resource) => {
   }
 }
 
-type View = 'image' | 'document' | 'history' | 'settings'
-const VIEWS: View[] = ['image', 'document', 'history', 'settings']
+type Tab = 'image' | 'document' | 'history'
+type View = Tab | 'settings'
 
 export function App() {
   const [tabId, setTabId] = useState<number>()
@@ -74,15 +90,19 @@ export function App() {
   const [scanning, setScanning] = useState(true)
   const [scanError, setScanError] = useState<string | null>(null)
   const [view, setView] = useState<View>('image')
+  /** The last tab shown: where closing Settings returns to. */
+  const [tab, setTab] = useState<Tab>('image')
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<SortKey>('default')
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [hideSmall, setHideSmall] = useState(false)
   const [typeFilter, setTypeFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [sizes, setSizes] = useState<Record<string, number>>({})
   const [dims, setDims] = useState<Record<string, [number, number]>>({})
   const [progress, setProgress] = useState<Record<number, [number, number]>>({})
+  const [fetchingPost, setFetchingPost] = useState(false)
   const [packingZip, setPackingZip] = useState(false)
   const packingZipRef = useRef(false)
   const [zipError, setZipError] = useState<string | null>(null)
@@ -92,10 +112,11 @@ export function App() {
   const scanSeq = useRef(0)
   const probedUrls = useRef<Set<string>>(new Set())
   const selectAllRef = useRef<HTMLInputElement>(null)
-  const tabRefs = useRef<Record<View, HTMLButtonElement | null>>({ image: null, document: null, history: null, settings: null })
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ image: null, document: null, history: null })
 
   const jobs = useStored<Job[]>('session', 'jobs', [])
   const history = useStored<Job[]>('local', 'history', [])
+  const layout = useStored<'grid' | 'list'>('local', 'layout', 'grid')
   const stored = useStored<Partial<Settings>>('sync', 'settings', {})
   const settings: Settings = { ...DEFAULT_SETTINGS, ...stored }
   const settingsRef = useRef(settings)
@@ -315,6 +336,19 @@ export function App() {
     })
   }, [download, inFlightUrls, pageTitle, pageUrl])
 
+  const downloadPost = async (post: Post) => {
+    let full = post
+    if (post.fetchable && settings.googleOriginal && tabId !== undefined) {
+      setFetchingPost(true)
+      setAnnouncement(FETCHING_POST)
+      full = (await fetchPost(tabId, post)) ?? post
+      setFetchingPost(false)
+      setScan((s) => (s?.post === post ? { ...s, post: full } : s))
+    }
+    if (settings.zipBulk) downloadZip(full.photos)
+    else download(full.photos)
+  }
+
   const downloadOne = useCallback((r: Resource) => download([r]), [download])
 
   const copyUrl = useCallback((r: Resource) => {
@@ -336,6 +370,7 @@ export function App() {
     )
   }, [])
 
+  const post = scan?.post
   const resources = scan?.resources ?? []
   const counts = useMemo(() => {
     let image = 0
@@ -396,6 +431,8 @@ export function App() {
   const zipMode = settings.zipBulk && bulkTargets.length > 1
   const zipBusy = packingZip || activeZip !== undefined
   const activeCount = jobs.length
+  const grid = view === 'image' && layout !== 'list'
+  const canFilter = view === 'image' && kindResources.length > 1 && (hasSmallImages || hideSmall || imageTypes.length > 1)
 
   useEffect(() => {
     if (selectAllRef.current) {
@@ -412,6 +449,7 @@ export function App() {
 
   const switchView = (next: View) => {
     setView(next)
+    if (next !== 'settings') setTab(next)
     setQuery('')
     setHideSmall(false)
     setTypeFilter(null)
@@ -420,23 +458,22 @@ export function App() {
 
   const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     let nextIdx: number | null = null
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % VIEWS.length
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + VIEWS.length) % VIEWS.length
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length
     else if (e.key === 'Home') nextIdx = 0
-    else if (e.key === 'End') nextIdx = VIEWS.length - 1
+    else if (e.key === 'End') nextIdx = tabs.length - 1
     if (nextIdx === null) return
     e.preventDefault()
-    const next = VIEWS[nextIdx]!
+    const next = tabs[nextIdx]![0]
     switchView(next)
     tabRefs.current[next]?.focus()
   }
 
   const isResourceView = view === 'image' || view === 'document'
-  const tabs: [View, string][] = [
+  const tabs: [Tab, string][] = [
     ['image', `Images (${counts.image})`],
     ['document', `Documents (${counts.document})`],
     ['history', 'History'],
-    ['settings', 'Settings'],
   ]
 
   const siteEnabled = settings.overlay && (origin ? sites[origin] !== false : true)
@@ -449,9 +486,27 @@ export function App() {
           <h1>Tasbir</h1>
           {pageUrl && hostOf(pageUrl) && <p title={pageTitle}>{hostOf(pageUrl)}</p>}
         </div>
-        <button type="button" className={`ghost with-icon${scanning ? ' busy' : ''}`} disabled={scanning} aria-busy={scanning} onClick={() => void rescan()}>
+        <button
+          type="button"
+          className={`icon${scanning ? ' busy' : ''}`}
+          disabled={scanning}
+          aria-busy={scanning}
+          aria-label="Rescan"
+          title={scanning ? 'Scanning…' : 'Rescan'}
+          onClick={() => void rescan()}
+        >
           <Icon name="rescan" />
-          {scanning ? 'Scanning…' : 'Rescan'}
+        </button>
+        <button
+          id="settings-button"
+          type="button"
+          className={`icon${view === 'settings' ? ' filtering' : ''}`}
+          aria-label="Settings"
+          aria-pressed={view === 'settings'}
+          title={view === 'settings' ? 'Close settings' : 'Settings'}
+          onClick={() => switchView(view === 'settings' ? tab : 'settings')}
+        >
+          <Icon name="settings" />
         </button>
       </header>
 
@@ -469,7 +524,7 @@ export function App() {
             role="tab"
             aria-selected={view === v}
             aria-controls={`panel-${v}`}
-            tabIndex={view === v ? 0 : -1}
+            tabIndex={tab === v ? 0 : -1}
             onClick={() => switchView(v)}
             onKeyDown={(e) => onTabKeyDown(e, i)}
           >
@@ -489,8 +544,8 @@ export function App() {
 
       <section
         id={`panel-${view}`}
-        role="tabpanel"
-        aria-labelledby={`tab-${view}`}
+        role={view === 'settings' ? 'region' : 'tabpanel'}
+        aria-labelledby={view === 'settings' ? 'settings-button' : `tab-${view}`}
         className={`panel${isResourceView || view === 'history' ? ' panel-list' : ''}`}
       >
         {isResourceView && scanError && (
@@ -509,7 +564,53 @@ export function App() {
 
         {isResourceView && scan && (
           <>
-            {view === 'image' && kindResources.length > 1 && (hasSmallImages || hideSmall || imageTypes.length > 1) && (
+            {kindResources.length > 1 && (
+              <div className="filter-bar">
+                <input
+                  type="search"
+                  className="filter-input"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Filter by name or type…"
+                  aria-label={view === 'image' ? 'Filter images' : 'Filter documents'}
+                />
+                <select
+                  className="sort-select"
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as SortKey)}
+                  aria-label="Sort resources"
+                >
+                  {SORT_OPTIONS.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+                {canFilter && (
+                  <button
+                    type="button"
+                    className={`icon${hideSmall || typeFilter ? ' filtering' : ''}`}
+                    aria-expanded={filtersOpen}
+                    onClick={() => setFiltersOpen((v) => !v)}
+                    aria-label={hideSmall || typeFilter ? 'Size and type filters (active)' : 'Size and type filters'}
+                    title="Size and type filters"
+                  >
+                    <Icon name="filter" />
+                  </button>
+                )}
+                {view === 'image' && (
+                  <button
+                    type="button"
+                    className="icon"
+                    onClick={() => void chrome.storage.local.set({ layout: grid ? 'list' : 'grid' }).catch(() => {})}
+                    aria-label={grid ? 'Show as list' : 'Show as grid'}
+                    title={grid ? 'Show as list' : 'Show as grid'}
+                  >
+                    <Icon name={grid ? 'list' : 'grid'} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {canFilter && filtersOpen && (
               <div className="chip-bar" role="group" aria-label="Filter images">
                 {(hasSmallImages || hideSmall) && (
                   <button
@@ -548,80 +649,145 @@ export function App() {
               </div>
             )}
 
-            {kindResources.length > 1 && (
-              <div className="filter-bar">
-                <input
-                  type="search"
-                  className="filter-input"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={view === 'image' ? 'Filter images by name or type…' : 'Filter documents by name or type…'}
-                  aria-label={view === 'image' ? 'Filter images' : 'Filter documents'}
-                />
-                <select
-                  className="sort-select"
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as SortKey)}
-                  aria-label="Sort resources"
+            {view === 'image' && post && (
+              <div className="post-card">
+                <div className="post-thumbs" aria-hidden="true">
+                  {post.photos.slice(0, 4).map((r) => <Thumb key={r.url} resource={r} small loadPreview={loadPreview} />)}
+                </div>
+                <div className="post-text">
+                  <strong>This post</strong>
+                  <p>{post.photos.length} photos{post.complete ? '' : ' so far'}</p>
+                </div>
+                <button
+                  type="button"
+                  className={`with-icon${fetchingPost ? ' busy' : ''}`}
+                  aria-busy={fetchingPost}
+                  disabled={fetchingPost || (settings.zipBulk ? zipBusy : post.photos.every((r) => inFlightUrls.has(r.url)))}
+                  onClick={() => void downloadPost(post)}
                 >
-                  {SORT_OPTIONS.map(([value, label]) => (
-                    <option key={value} value={value}>{label}</option>
-                  ))}
-                </select>
+                  <Icon name={fetchingPost ? 'busy' : 'download'} />
+                  Download post
+                </button>
+                {(fetchingPost || !post.complete) && (
+                  <p className="post-hint">
+                    {fetchingPost ? FETCHING_POST : post.fetchable && settings.googleOriginal ? 'Downloading it gets the others too.' : 'View the others to add them.'}
+                  </p>
+                )}
               </div>
             )}
 
-            {zipError ? (
-              <div className="notice error zip-banner" role="alert">
-                <span className="zip-banner-text">{zipError}</span>
-                <button type="button" className="link-btn" onClick={dismissZipNotice}>Dismiss</button>
-              </div>
-            ) : activeZip ? (
-              <div className="notice info zip-banner" role="status">
-                <span className="zip-banner-text">
-                  {activeZip.url.startsWith('zip:')
-                    ? activeZip.zipProgress
-                      ? `Packing ${activeZip.filename}… ${activeZip.zipProgress.done}/${activeZip.zipProgress.total}`
-                      : `Packing ${activeZip.filename}…`
-                    : `Saving ${activeZip.filename}…`}
-                </span>
-                {activeZip.url.startsWith('zip:') && activeZip.zipProgress && activeZip.zipProgress.total > 0 && (
-                  <progress max={activeZip.zipProgress.total} value={activeZip.zipProgress.done} aria-label="ZIP packing progress" />
-                )}
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => void chrome.runtime.sendMessage({ type: 'cancel', id: activeZip.id } satisfies Msg).catch(() => {})}
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : finishedZip ? (
-              <div
-                className={`notice ${finishedZip.state === 'done' ? 'ok' : 'error'} zip-banner`}
-                role={finishedZip.state === 'done' ? 'status' : 'alert'}
-              >
-                <span className="zip-banner-text">
-                  {finishedZip.state === 'done'
-                    ? `Saved ${finishedZip.filename}`
-                    : `${finishedZip.filename}: ${ERROR_TEXT[finishedZip.error ?? 'unknown']}`}
-                </span>
-                <div className="zip-banner-actions">
-                  {finishedZip.state === 'done' && finishedZip.downloadId !== undefined && (
-                    <button type="button" className="link-btn" onClick={() => void showZipFile(finishedZip)}>
-                      Show
+            {shown.length ? (
+              <ul className={`list${grid ? ' grid' : ''}`}>
+                {visible.map((r) => {
+                  const job = statusByUrl.get(r.url)
+                  const busy = job?.state === 'queued' || job?.state === 'downloading'
+                  const d = r.width && r.height ? [r.width, r.height] : dims[r.url]
+                  const info = [fileType(r), d && `${d[0]}×${d[1]}`, formatBytes(sizes[r.url] ?? job?.bytes)].filter(Boolean)
+                  const p = job?.downloadId !== undefined ? progress[job.downloadId] : undefined
+                  return (
+                    <Row
+                      key={r.url}
+                      r={r}
+                      checked={selected.has(r.url)}
+                      busy={busy}
+                      onCheck={toggle}
+                      onDownload={downloadOne}
+                      onCopy={copyUrl}
+                      onOpen={openUrl}
+                      onDims={recordDims}
+                      loadPreview={loadPreview}
+                      meta={(grid ? info.slice(0, 2) : info).join(' · ')} // a card has no room for all three
+                      title={[r.filename, ...info].join(' · ')}
+                      job={job}
+                      progress={p}
+                    />
+                  )
+                })}
+                {remaining > 0 && (
+                  <li className="load-more">
+                    <button type="button" className="ghost" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
+                      Show {Math.min(PAGE_SIZE, remaining)} more ({remaining} remaining)
                     </button>
-                  )}
-                  {finishedZip.state === 'failed' && (
-                    <button type="button" className="link-btn" onClick={() => switchView('history')}>History</button>
-                  )}
-                  <button type="button" className="link-btn" onClick={dismissZipNotice}>Dismiss</button>
+                  </li>
+                )}
+              </ul>
+            ) : kindResources.length > 0 ? (
+              <div className="empty">
+                <Icon name={view === 'image' ? 'image' : 'document'} />
+                <p>{view === 'image' ? 'No images match the active filters.' : `No matches for “${query.trim()}”.`}</p>
+                <div className="empty-actions">
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      setQuery('')
+                      setHideSmall(false)
+                      setTypeFilter(null)
+                    }}
+                  >
+                    {view === 'image' ? 'Reset filters' : 'Clear filter'}
+                  </button>
                 </div>
               </div>
-            ) : null}
+            ) : (
+              <div className="empty">
+                <Icon name={view === 'image' ? 'image' : 'document'} />
+                <p>No {view === 'image' ? 'images' : 'documents'} found on this page.</p>
+                <p className="empty-hint">Content that loads as you scroll appears after a rescan.</p>
+              </div>
+            )}
 
-            {shown.length ? (
-              <>
+            <div className="bottom-bar">
+              {zipError ? (
+                <div className="notice error zip-banner" role="alert">
+                  <span className="zip-banner-text">{zipError}</span>
+                  <button type="button" className="link-btn" onClick={dismissZipNotice}>Dismiss</button>
+                </div>
+              ) : activeZip ? (
+                <div className="notice info zip-banner" role="status">
+                  <span className="zip-banner-text">
+                    {activeZip.url.startsWith('zip:')
+                      ? activeZip.zipProgress
+                        ? `Packing ${activeZip.filename}… ${activeZip.zipProgress.done}/${activeZip.zipProgress.total}`
+                        : `Packing ${activeZip.filename}…`
+                      : `Saving ${activeZip.filename}…`}
+                  </span>
+                  {activeZip.url.startsWith('zip:') && activeZip.zipProgress && activeZip.zipProgress.total > 0 && (
+                    <progress max={activeZip.zipProgress.total} value={activeZip.zipProgress.done} aria-label="ZIP packing progress" />
+                  )}
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => void chrome.runtime.sendMessage({ type: 'cancel', id: activeZip.id } satisfies Msg).catch(() => {})}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : finishedZip ? (
+                <div
+                  className={`notice ${finishedZip.state === 'done' ? 'ok' : 'error'} zip-banner`}
+                  role={finishedZip.state === 'done' ? 'status' : 'alert'}
+                >
+                  <span className="zip-banner-text">
+                    {finishedZip.state === 'done'
+                      ? `Saved ${finishedZip.filename}`
+                      : `${finishedZip.filename}: ${ERROR_TEXT[finishedZip.error ?? 'unknown']}`}
+                  </span>
+                  <div className="zip-banner-actions">
+                    {finishedZip.state === 'done' && finishedZip.downloadId !== undefined && (
+                      <button type="button" className="link-btn" onClick={() => void showZipFile(finishedZip)}>
+                        Show
+                      </button>
+                    )}
+                    {finishedZip.state === 'failed' && (
+                      <button type="button" className="link-btn" onClick={() => switchView('history')}>History</button>
+                    )}
+                    <button type="button" className="link-btn" onClick={dismissZipNotice}>Dismiss</button>
+                  </div>
+                </div>
+              ) : null}
+
+              {shown.length > 0 && (
                 <div className="bulk">
                   <label>
                     <input
@@ -661,86 +827,30 @@ export function App() {
                           : `Download all (${shown.length})`}
                   </button>
                 </div>
-                <ul className="list">
-                  {visible.map((r) => {
-                    const job = statusByUrl.get(r.url)
-                    const busy = job?.state === 'queued' || job?.state === 'downloading'
-                    const d = r.width && r.height ? [r.width, r.height] : dims[r.url]
-                    const p = job?.downloadId !== undefined ? progress[job.downloadId] : undefined
-                    return (
-                      <Row
-                        key={r.url}
-                        r={r}
-                        checked={selected.has(r.url)}
-                        busy={busy}
-                        onCheck={toggle}
-                        onDownload={downloadOne}
-                        onCopy={copyUrl}
-                        onOpen={openUrl}
-                        onDims={recordDims}
-                        loadPreview={loadPreview}
-                        meta={[fileType(r), d && `${d[0]}×${d[1]}`, formatBytes(sizes[r.url] ?? job?.bytes)].filter(Boolean).join(' · ')}
-                        job={job}
-                        progress={p}
-                      />
-                    )
-                  })}
-                </ul>
-                {remaining > 0 && (
-                  <div className="load-more">
-                    <button type="button" className="ghost" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
-                      Show {Math.min(PAGE_SIZE, remaining)} more ({remaining} remaining)
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : kindResources.length > 0 ? (
-              <div className="empty">
-                <Icon name={view === 'image' ? 'image' : 'document'} />
-                <p>{view === 'image' ? 'No images match the active filters.' : `No matches for “${query.trim()}”.`}</p>
-                <div className="empty-actions">
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => {
-                      setQuery('')
-                      setHideSmall(false)
-                      setTypeFilter(null)
-                    }}
-                  >
-                    {view === 'image' ? 'Reset filters' : 'Clear filter'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="empty">
-                <Icon name={view === 'image' ? 'image' : 'document'} />
-                <p>No {view === 'image' ? 'images' : 'documents'} found on this page.</p>
-                <p className="empty-hint">Content that loads as you scroll appears after a rescan.</p>
-              </div>
-            )}
+              )}
 
-            {view === 'image' && origin && (
-              <div className="site-footer">
-                <label className="site-toggle">
-                  <input
-                    type="checkbox"
-                    checked={siteEnabled}
-                    disabled={!settings.overlay}
-                    onChange={(e) => origin && void setSite(origin, e.target.checked)}
-                  />
-                  <span>Show download button on {hostOf(origin)}</span>
-                </label>
-                {!settings.overlay && (
-                  <p className="site-toggle-hint">
-                    <span>In-page button is turned off globally.</span>
-                    <button type="button" className="link-btn" onClick={() => switchView('settings')}>
-                      Open Settings
-                    </button>
-                  </p>
-                )}
-              </div>
-            )}
+              {view === 'image' && origin && (
+                <div className="site-footer">
+                  <label className="site-toggle">
+                    <input
+                      type="checkbox"
+                      checked={siteEnabled}
+                      disabled={!settings.overlay}
+                      onChange={(e) => origin && void setSite(origin, e.target.checked)}
+                    />
+                    <span>Show download button on {hostOf(origin)}</span>
+                  </label>
+                  {!settings.overlay && (
+                    <p className="site-toggle-hint">
+                      <span>In-page button is turned off globally.</span>
+                      <button type="button" className="link-btn" onClick={() => switchView('settings')}>
+                        Open Settings
+                      </button>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </>
         )}
 

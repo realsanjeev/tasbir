@@ -81,6 +81,7 @@ button.with-icon .glyph { width: 14px; height: 14px; }
 button.icon { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; flex: none; border-color: transparent; background: none; color: var(--muted); }
 button.icon:hover:not(:disabled) { color: var(--fg); }
 button.icon.accent, button.icon.accent:hover:not(:disabled) { color: var(--accent-text); }
+button.icon.filtering, button.icon.filtering:hover:not(:disabled) { color: var(--accent-text); background: var(--row-selected); }
 button.icon.copied, button.icon.copied:hover:not(:disabled) { color: var(--ok); }
 button.busy .glyph { animation: spin .9s linear infinite; }
 button.link-btn {
@@ -151,15 +152,35 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
 .notice.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-line); border-radius: 8px; margin: 4px 0 6px; flex: none; }
 .zip-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; padding: 6px 10px; }
 .zip-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+
+.post-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+  flex: none;
+}
+.post-card button { flex: none; background: var(--bg); }
+.post-thumbs { display: flex; flex: none; }
+.post-thumbs .thumb { object-fit: cover; border: 2px solid var(--soft); border-radius: 6px; }
+.post-thumbs .thumb + .thumb { margin-inline-start: -14px; }
+.post-text { min-width: 0; flex: 1; line-height: 1.3; }
+.post-text strong { font-weight: 600; }
+.post-text p, .post-hint { margin: 0; color: var(--muted); }
+.post-hint { flex-basis: 100%; }
 .zip-banner progress { width: 70px; height: 6px; flex: none; }
 .zip-banner-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
-.site-footer {
-  margin-block: 6px 0;
-  padding-block: 8px 0;
-  border-top: 1px solid var(--line);
-  flex: none;
-}
+.bottom-bar { flex: none; padding-top: 8px; border-top: 1px solid var(--line); }
+.bottom-bar .notice { margin: 0 0 8px; }
+.bottom-bar:empty { display: none; }
+.site-footer { margin-top: 8px; }
 .site-toggle { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; font-size: 12px; color: var(--muted); }
 .site-toggle input { margin-top: 2px; flex: none; }
 .site-toggle:has(:disabled) { opacity: .7; cursor: not-allowed; }
@@ -203,7 +224,7 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
   font-size: 12px;
 }
 
-.bulk { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 2px 0 6px; flex: none; }
+.bulk { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .bulk label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .bulk-actions { display: flex; gap: 6px; align-items: center; }
 
@@ -227,7 +248,7 @@ button.link-btn:hover:not(:disabled) { background: none; opacity: .85; }
 .row-content { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .row-label { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
 .row-actions { display: flex; gap: 2px; align-items: center; flex: none; }
-.load-more { display: flex; justify-content: center; padding: 6px 0 2px; flex: none; }
+.load-more { display: flex; justify-content: center; padding: 6px 0; grid-column: 1 / -1; }
 
 .thumb {
   width: 48px;
@@ -249,6 +270,31 @@ img.thumb {
 .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .sub, .muted { color: var(--muted); font-size: 12px; }
 .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Image grid: the same rows as the list, laid out as cards. */
+.list.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; gap: 8px; align-content: start; }
+.grid .row {
+  position: relative;
+  display: block;
+  contain-intrinsic-size: auto 118px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.grid .row:has(> .row-check:checked) { border-color: var(--accent-text); box-shadow: 0 0 0 1px var(--accent-text); }
+.grid .row-label { display: block; }
+.grid .thumb { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: scale-down; border: 0; border-radius: 0; }
+.grid .thumb.doc { display: grid; }
+.grid .sub { padding: 2px 6px 3px; font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+.grid .name { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); } /* still read out, and in the tooltip */
+.grid .row-check { position: absolute; top: 6px; left: 6px; z-index: 1; width: 16px; height: 16px; margin: 0; }
+.grid .row-actions { position: absolute; top: 4px; right: 4px; opacity: 0; transition: opacity .1s; }
+.grid .row:hover .row-actions, .grid .row:has(:focus-visible) .row-actions { opacity: 1; }
+@media (hover: none) { .grid .row-actions { opacity: 1; } }
+.grid .row-actions button.icon, .grid .row-actions button.icon:hover:not(:disabled) { width: 26px; height: 26px; background: var(--bg); border-color: var(--line); opacity: 1; }
+.grid .row-content > .status { position: absolute; inset: auto 4px 24px; margin: 0; padding: 1px 6px; border-radius: 4px; background: var(--bg); font-size: 11px; pointer-events: none; }
+.grid .status progress { flex: 1; min-width: 0; }
 
 .status { font-size: 12px; display: flex; gap: 6px; align-items: center; margin-top: 2px; }
 .row-content > .status { padding-inline-start: 56px; }
@@ -304,6 +350,6 @@ legend { margin-inline-start: -4px; padding: 0 4px; font-weight: 600; }
 .site-origin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
-  button, .row { transition: none; }
+  button, .row, .grid .row-actions { transition: none; }
   .spinner, button.busy .glyph { animation: none; }
 }

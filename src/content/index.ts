@@ -1,6 +1,7 @@
-import { MAX_SCAN_DATA_BYTES, getSettings, isMsg, type ScanResult, type Sites } from '../shared/types'
+import { MAX_SCAN_DATA_BYTES, getSettings, isMsg, type Post, type ScanResult, type Sites } from '../shared/types'
 import { bestPageImageUrl, scan } from './detect'
 import { focusTarget, requestDownload, startOverlay, type Overlay } from './overlay'
+import { fetchPost, postSite, trackPosts } from './posts'
 
 function deepActiveElement(doc: Document): Element | null {
   let el: Element | null = doc.activeElement
@@ -9,10 +10,19 @@ function deepActiveElement(doc: Document): Element | null {
 }
 
 // Declared for all sites in the manifest, and re-injected by the popup/shortcut on pages opened before install; run once per page.
-const w = window as { __tasbir?: boolean; __tasbirScan?: (minSize: number) => ScanResult }
+const w = window as { __tasbir?: boolean; __tasbirPost?: ReturnType<typeof trackPosts>; __tasbirFetchPost?: (post: Post) => Promise<Post>; __tasbirScan?: (minSize: number) => ScanResult }
 // The popup's chrome.scripting.executeScript call runs in this same isolated world, so it can call this per frame.
 // Iframes get a smaller inline-data budget so a page full of frames can't send N full budgets to the popup.
-w.__tasbirScan = (minSize) => scan(document, minSize, window === top ? MAX_SCAN_DATA_BYTES : MAX_SCAN_DATA_BYTES / 8)
+w.__tasbirScan = (minSize) => {
+  const post = w.__tasbirPost?.()
+  return { ...scan(document, minSize, window === top ? MAX_SCAN_DATA_BYTES : MAX_SCAN_DATA_BYTES / 8), ...(post ? { post } : {}) }
+}
+// Kept on the window: each popup opening injects this script again, and the photos seen so far must survive that.
+const site = window === top ? postSite(location.hostname) : undefined
+if (site) {
+  w.__tasbirPost ??= trackPosts(document, site)
+  w.__tasbirFetchPost = (post) => fetchPost(document, site, post)
+}
 if (!w.__tasbir) {
   w.__tasbir = true
   let overlay: Overlay | null = null

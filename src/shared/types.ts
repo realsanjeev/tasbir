@@ -11,11 +11,21 @@ export interface Resource {
   poster?: string
 }
 
+/** The multi-photo post on screen (Instagram, Facebook). */
+export interface Post {
+  photos: Resource[]
+  /** False when only the photos seen so far are known; viewing the others adds them. */
+  complete: boolean
+  /** The content script can ask the site for all photos at full size (`__tasbirFetchPost`). */
+  fetchable?: boolean
+}
+
 export interface ScanResult {
   page: { url: string; title: string }
   resources: Resource[]
   /** True when inline data: images were skipped to keep the scan message/storage bounded. */
   skippedData?: boolean
+  post?: Post
 }
 
 export type DownloadError =
@@ -100,7 +110,7 @@ export interface Settings {
   notify: boolean
   /** How many direct downloads may run at once (1–6). */
   concurrency: number
-  /** Download Google-hosted images (Photos, Blogger, Drive thumbnails) at original size instead of the size shown. */
+  /** Download images hosted by Google (Photos, Blogger, Drive thumbnails) and Facebook at original size instead of the size shown. */
   googleOriginal: boolean
 }
 

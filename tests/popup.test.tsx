@@ -57,6 +57,63 @@ describe('popup', () => {
     })
   })
 
+  it('offers all photos of a post as one ZIP, and says when more may be missing', async () => {
+    const photos = [1, 2, 3].map((n) => ({ url: `https://cdn.example/${n}.jpg`, kind: 'image' as const, filename: `instagram-Abc-${n}` }))
+    const click = () => act(async () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Download post')!.click())
+    await renderWith({ page, resources: [], post: { photos, complete: false } })
+    expect(el.textContent).toMatch(/3 photos so far.*View the others to add them\./)
+    expect([...el.querySelectorAll<HTMLImageElement>('.post-card img')].map((i) => i.src)).toEqual(photos.map((p) => p.url))
+    await click()
+    expect(c.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'downloadZip', items: photos.map((p) => ({ ...p, pageUrl: page.url })) }))
+  })
+
+  it('has the page fetch a Facebook post at full size before downloading it, unless original size is off', async () => {
+    const photo = (name: string) => ({ url: `https://cdn.example/${name}.jpg`, kind: 'image' as const, filename: name })
+    const button = () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Download post')!
+    const small = { photos: [photo('a'), photo('b')], complete: false, fetchable: true }
+    const full = { photos: [photo('a-full'), photo('b-full'), photo('c-full')], complete: true }
+    await renderWith({ page, resources: [], post: small })
+    expect(el.textContent).toContain('Downloading it gets the others too.')
+    let finish!: (v: unknown) => void
+    c.scripting.executeScript.mockImplementationOnce((() => new Promise((r) => (finish = r))) as never)
+    await act(async () => button().click())
+    expect(el.textContent).toContain('Keep this window open.')
+    expect(button().disabled).toBe(true)
+    await act(async () => { finish([{ result: full }]); await flush() })
+    expect(c.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'downloadZip', items: full.photos.map((p) => ({ ...p, pageUrl: page.url })) }))
+    expect(el.textContent).toContain('3 photos')
+    expect(el.textContent).not.toContain('so far')
+
+    act(() => root.unmount())
+    el.remove()
+    await renderWith({ page, resources: [], post: small })
+    await act(async () => { await c.storage.sync.set({ settings: { googleOriginal: false } }); await flush() })
+    await act(async () => { button().click(); await flush() })
+    expect(c.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'downloadZip', items: small.photos.map((p) => ({ ...p, pageUrl: page.url })) }))
+  })
+
+  it('shows images as a grid and documents as a list, and remembers a switch to the list', async () => {
+    await renderWith({
+      page,
+      resources: [
+        { url: 'https://example.com/a.jpg', kind: 'image', filename: 'a.jpg', width: 800, height: 600 },
+        { url: 'https://example.com/b.jpg', kind: 'image', filename: 'b.jpg' },
+        { url: 'https://example.com/r.pdf', kind: 'document', filename: 'r.pdf' },
+      ],
+    })
+    const isGrid = () => el.querySelector('.list')!.classList.contains('grid')
+    expect(isGrid()).toBe(true)
+    await act(async () => el.querySelector<HTMLImageElement>('.grid img.thumb')!.click())
+    expect(el.textContent).toContain('Download selected (1)')
+    await act(async () => { el.querySelector<HTMLButtonElement>('[aria-label="Show as list"]')!.click(); await flush() })
+    expect(isGrid()).toBe(false)
+    expect((await c.storage.local.get('layout')).layout).toBe('list')
+    await act(async () => { el.querySelector<HTMLButtonElement>('[aria-label="Show as grid"]')!.click(); await flush() })
+    expect(isGrid()).toBe(true)
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-document')!.click())
+    expect(isGrid()).toBe(false)
+  })
+
   it('merges scans from iframes', async () => {
     await renderWith({ page, resources: [] }, [
       {
@@ -220,8 +277,22 @@ describe('popup', () => {
     await act(async () => {
       tabs[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
     })
-    expect(tabs[3]!.getAttribute('aria-selected')).toBe('true')
-    expect(el.querySelector('[role="tabpanel"]')?.id).toBe('panel-settings')
+    expect(tabs[2]!.getAttribute('aria-selected')).toBe('true')
+    expect(el.querySelector('[role="tabpanel"]')?.id).toBe('panel-history')
+  })
+
+  it('opens settings from the gear and returns to the same tab', async () => {
+    await renderWith({ page, resources: [] })
+    await act(async () => el.querySelector<HTMLButtonElement>('#tab-document')!.click())
+    const gear = el.querySelector<HTMLButtonElement>('#settings-button')!
+    await act(async () => gear.click())
+    expect(gear.getAttribute('aria-pressed')).toBe('true')
+    expect(el.querySelector('#panel-settings')).not.toBeNull()
+    expect(el.querySelector('[role="tab"][aria-selected="true"]')).toBeNull()
+    // The tabs stay reachable by keyboard while none of them is selected.
+    expect(el.querySelector('[role="tab"][tabindex="0"]')?.id).toBe('tab-document')
+    await act(async () => gear.click())
+    expect(el.querySelector('[role="tabpanel"]')?.id).toBe('panel-document')
   })
 
   it('sets indeterminate on Select all for partial selection', async () => {
@@ -242,7 +313,7 @@ describe('popup', () => {
 
   it('allows typing multi-digit minimum image size, validates out-of-range input, and saves subfolder on Enter', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
 
     const minInput = el.querySelector<HTMLInputElement>('input[type="number"]')!
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -527,7 +598,7 @@ describe('popup', () => {
 
   it('saves the batch-notification preference', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
     const label = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Notify when a batch finishes'))!
     const checkbox = label.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     expect(checkbox.checked).toBe(true)
@@ -540,7 +611,7 @@ describe('popup', () => {
 
   it('saves the simultaneous-download limit', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
     const label = [...el.querySelectorAll('label')].find((l) => l.textContent?.includes('Simultaneous downloads'))!
     const select = label.querySelector<HTMLSelectElement>('select')!
     await act(async () => {
@@ -558,7 +629,7 @@ describe('popup', () => {
       await c.storage.local.set({ sites: { 'https://example.com': false } })
       await flush()
     })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
 
     const reset = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Reset settings')!
     await act(async () => reset.click())
@@ -579,7 +650,7 @@ describe('popup', () => {
 
   it('saves folder and minimum size after a short pause', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
     const minSize = el.querySelector<HTMLInputElement>('input[type="number"]')!
     const folder = el.querySelector<HTMLInputElement>('input[type="text"]')!
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -597,7 +668,7 @@ describe('popup', () => {
 
   it('retains invalid minSize error on blur with a Reset control and previews sanitized subfolder', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
 
     const minInput = el.querySelector<HTMLInputElement>('input[type="number"]')!
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -640,12 +711,17 @@ describe('popup', () => {
     expect(siteCheckbox.disabled).toBe(true)
     expect(siteCheckbox.checked).toBe(false)
 
-    // Images tab now has its own search plus the 1-click size/format chips.
+    // The size/format chips are behind the filter button, which shows when one is active.
+    const filters = el.querySelector<HTMLButtonElement>('[aria-label="Size and type filters"]')!
+    expect(el.querySelector('.chip')).toBeNull()
+    await act(async () => filters.click())
+    expect(filters.getAttribute('aria-expanded')).toBe('true')
     const imageSearch = el.querySelector<HTMLInputElement>('input[type="search"]')!
     expect(imageSearch.getAttribute('aria-label')).toBe('Filter images')
     const hideSmallBtn = [...el.querySelectorAll<HTMLButtonElement>('.chip')].find((b) => b.textContent?.includes('Hide small'))!
     await act(async () => hideSmallBtn.click())
     expect(hideSmallBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(filters.getAttribute('aria-label')).toBe('Size and type filters (active)')
     expect(el.textContent).not.toContain('icon.png')
     expect(el.textContent).toContain('photo.jpg')
     expect(el.textContent).toContain('(2 of 3)')
@@ -691,7 +767,7 @@ describe('popup', () => {
     await act(async () => el.querySelector<HTMLButtonElement>('#tab-image')!.click())
     const openSettings = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Open Settings')!
     await act(async () => openSettings.click())
-    expect(el.querySelector('#tab-settings')?.getAttribute('aria-selected')).toBe('true')
+    expect(el.querySelector('#settings-button')?.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('renders poster thumbnails or type badges for looping video GIFs without opening video decoders', async () => {
@@ -710,7 +786,7 @@ describe('popup', () => {
 
   it('merges back-to-back settings saves without losing the earlier change', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
 
     const folderInput = el.querySelector<HTMLInputElement>('input[type="text"]')!
     const overlayCheckbox = el.querySelector<HTMLInputElement>('.field.check input[type="checkbox"]')!
@@ -823,7 +899,7 @@ describe('popup', () => {
     expect(retry.textContent).toBe('Retry')
 
     await act(async () => {
-      el.querySelector<HTMLButtonElement>('#tab-settings')!.click()
+      el.querySelector<HTMLButtonElement>('#settings-button')!.click()
       await flush()
     })
     expect(el.textContent).toContain('no shortcut is set')
@@ -841,7 +917,7 @@ describe('popup', () => {
 
   it('tells the user when a settings write fails', async () => {
     await renderWith({ page, resources: [] })
-    await act(async () => el.querySelector<HTMLButtonElement>('#tab-settings')!.click())
+    await act(async () => el.querySelector<HTMLButtonElement>('#settings-button')!.click())
     c.storage.sync.set.mockRejectedValueOnce(new Error('QUOTA_BYTES_PER_ITEM quota exceeded'))
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await act(async () => {

@@ -6,3 +6,5 @@ globalThis.ResizeObserver ??= class {
 }
 Document.prototype.elementsFromPoint ??= () => []
 ShadowRoot.prototype.elementsFromPoint ??= () => []
+Element.prototype.checkVisibility ??= () => true
+globalThis.navigation ??= new EventTarget() as Navigation

@@ -1,4 +1,4 @@
-// Smoke test of dist/ in a real Firefox: `npm run e2e:firefox` (set FIREFOX to use another binary).
+// Smoke test of dist-firefox/ in a real Firefox: `npm run e2e:firefox` (set FIREFOX to use another binary).
 // Playwright can't load extensions into Firefox, so this talks WebDriver BiDi to it directly (no dependencies).
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -44,7 +44,7 @@ try {
     ws.send(JSON.stringify({ id: nextId, method, params }))
   })
   await call('session.new', { capabilities: {} })
-  await call('webExtension.install', { extensionData: { type: 'path', path: join(import.meta.dirname, '..', 'dist') } })
+  await call('webExtension.install', { extensionData: { type: 'path', path: join(import.meta.dirname, '..', 'dist-firefox') } })
 
   // Firefox doesn't allow navigating to extension pages from outside; the welcome page the extension opens is the way in.
   const ext: string = await until('the welcome page', async () =>
