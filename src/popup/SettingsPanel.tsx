@@ -311,6 +311,11 @@ export function SettingsPanel({ settings, save, sites, setSite, reset, clearSite
         )}
       </div>
 
+      <p className="muted settings-note">
+        Tasbir is free.{' '}
+        <a href="https://www.patreon.com/c/realsanjeev" target="_blank" rel="noreferrer">Support it on Patreon</a>
+      </p>
+
       <div className="settings-status" role="status" aria-live="polite" aria-atomic="true">
         {notice && (
           <p className={notice.ok ? 'field-ok' : 'field-error'}>{notice.ok ? 'Settings saved' : 'Couldn’t save settings'}</p>

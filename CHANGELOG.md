@@ -25,6 +25,7 @@
 - Configurable simultaneous downloads (1–6), settings reset, and clear-per-site-off-list.
 - Windows reserved-name protection and a download path-length budget.
 - Rate-limited (429) error text.
+- “Support it on Patreon” link at the bottom of Settings.
 
 ### Changed
 

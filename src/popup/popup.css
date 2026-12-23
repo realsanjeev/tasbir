@@ -342,6 +342,7 @@ fieldset > .field + .settings-note { margin-top: 10px; font-size: 12px; }
 .settings-status p { padding: 5px 12px; border: 1px solid; border-radius: 999px; background: var(--bg); }
 .field-ok { color: var(--ok); font-size: 12px; margin: 0; }
 .settings-note { margin: 0; }
+.settings-note a { color: var(--accent-text); }
 
 fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 6px 12px 12px; }
 legend { margin-inline-start: -4px; padding: 0 4px; font-weight: 600; }

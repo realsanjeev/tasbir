@@ -79,6 +79,10 @@ There are no `tabs`, `cookies` or `webRequest` permissions, and no remote code. 
 
 Tasbir downloads only what the page publicly links or embeds, at the URLs the page itself declares. For files listed in a Google Drive folder and Dropbox share links it uses the service's own download link, so an owner's download restrictions still apply. For a Facebook post it opens the photo pages the post links to, so it only gets what your account can see. It does not bypass logins, paywalls, DRM, expiring links or other access controls.
 
+## Support
+
+Tasbir is free. If it's useful to you, you can [support it on Patreon](https://www.patreon.com/c/realsanjeev).
+
 ## Known limits
 
 - Google Drive folders: only files already loaded in the list (scroll, then press the **Rescan** icon), with an image or document extension in their name. Google Docs/Sheets/Slides and subfolder contents are not included. OneDrive, Box and Mega folders are not supported.
