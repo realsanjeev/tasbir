@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tasbir – Image &amp; Document Downloader</title>
+    <link rel="icon" type="image/png" href="icon128.png" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f8fafc, #0f172a);
+        --card: light-dark(#ffffff, #1e293b);
+        --fg: light-dark(#0f172a, #f1f5f9);
+        --muted: light-dark(#475569, #94a3b8);
+        --line: light-dark(#e2e8f0, #334155);
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --accent-text: light-dark(#2563eb, #60a5fa);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 40px 20px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.6 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        width: 100%;
+        max-width: 680px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 40px;
+        box-shadow: 0 12px 40px rgb(15 23 42 / 8%);
+      }
+      .hero { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
+      .hero img { width: 64px; height: 64px; border-radius: 15px; display: block; }
+      h1 { margin: 0; font-size: 30px; line-height: 1.15; }
+      .lede { margin: 0 0 24px; color: var(--muted); font-size: 17px; }
+      ul { margin: 0 0 28px; padding-left: 20px; }
+      li + li { margin-top: 8px; }
+      .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+      .btn {
+        display: inline-block;
+        padding: 10px 20px;
+        border-radius: 8px;
+        background: var(--accent);
+        color: #ffffff;
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .btn:hover { background: var(--accent-hover); }
+      .link { color: var(--accent-text); text-decoration: none; font-weight: 500; padding: 10px 8px; }
+      .link:hover { text-decoration: underline; }
+      @media (max-width: 540px) {
+        main { padding: 26px 20px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="hero">
+        <img src="icon128.png" alt="Tasbir logo" width="64" height="64" />
+        <h1>Tasbir</h1>
+      </div>
+      <p class="lede">
+        A free, 100% local Manifest V3 browser extension for Chrome and Firefox that finds and downloads images and
+        publicly linked documents from any webpage.
+      </p>
+      <ul>
+        <li><strong>Popup scanner:</strong> Browse page images in a grid or list, filter out small icons, and grab full-resolution originals.</li>
+        <li><strong>Hover button &amp; shortcut:</strong> Save any image with one click in its corner or press <code>Alt+Shift+D</code>.</li>
+        <li><strong>Documents &amp; bulk ZIP:</strong> Detect PDFs, spreadsheets, and slides and bundle up to 500 files into one ZIP archive.</li>
+        <li><strong>Multi-photo posts:</strong> Save full-size photos from multi-photo Instagram and Facebook posts.</li>
+        <li><strong>Private by design:</strong> Zero analytics, zero tracking, and no third-party servers.</li>
+      </ul>
+      <div class="actions">
+        <a class="btn" href="https://github.com/realsanjeev/tasbir">View on GitHub</a>
+        <a class="link" href="privacy.html">Privacy Policy</a>
+        <a class="link" href="https://github.com/realsanjeev/tasbir/issues">Support</a>
+      </div>
+      <p style="margin: 24px 0 0; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted);">
+        &copy; 2026 Sanjeev Bhandari (<a href="https://github.com/realsanjeev" style="color: var(--accent-text);">realsanjeev</a>) · MIT License
+      </p>
+    </main>
+  </body>
+</html>

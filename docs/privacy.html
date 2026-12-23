@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy — Tasbir</title>
+    <link rel="icon" type="image/png" href="icon128.png" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f8fafc, #0f172a);
+        --card: light-dark(#ffffff, #1e293b);
+        --fg: light-dark(#0f172a, #f1f5f9);
+        --muted: light-dark(#475569, #94a3b8);
+        --line: light-dark(#e2e8f0, #334155);
+        --accent: #2563eb;
+        --accent-text: light-dark(#2563eb, #60a5fa);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 40px 20px;
+        background: var(--bg);
+        color: var(--fg);
+        font: 16px/1.65 system-ui, -apple-system, sans-serif;
+      }
+      main {
+        max-width: 740px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 40px;
+        box-shadow: 0 12px 40px rgb(15 23 42 / 8%);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 12px;
+      }
+      header img {
+        width: 48px;
+        height: 48px;
+        border-radius: 11px;
+        display: block;
+      }
+      h1 {
+        margin: 0;
+        font-size: 28px;
+        line-height: 1.2;
+      }
+      .updated {
+        margin: 0 0 24px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      h2 {
+        margin: 28px 0 8px;
+        font-size: 18px;
+        line-height: 1.3;
+      }
+      p { margin: 0 0 12px; }
+      ul {
+        margin: 0 0 14px;
+        padding-left: 22px;
+      }
+      li + li { margin-top: 8px; }
+      code {
+        font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 1px 6px;
+      }
+      a { color: var(--accent-text); }
+      footer {
+        margin-top: 32px;
+        padding-top: 20px;
+        border-top: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+      @media (max-width: 540px) {
+        body { padding: 20px 12px; }
+        main { padding: 24px 20px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icon128.png" alt="Tasbir logo" width="48" height="48" />
+        <h1>Privacy Policy — Tasbir</h1>
+      </header>
+      <p class="updated">Last updated: December 23, 2026</p>
+
+      <p>
+        <strong>Tasbir – Image &amp; Document Downloader</strong> ("the extension") is designed to run locally in your
+        browser. We do not operate any backend servers, and we do not collect, sell, rent, or transmit your personal
+        information or browsing activity to any developer or third-party server.
+      </p>
+
+      <h2>1. Data We Collect</h2>
+      <p>
+        <strong>None.</strong> Tasbir does not collect personal data, analytics, crash reports, advertising identifiers,
+        or browsing history.
+      </p>
+
+      <h2>2. Data Stored in Your Browser</h2>
+      <p>To provide its features, Tasbir stores small amounts of configuration and state directly inside your browser's extension storage:</p>
+      <ul>
+        <li>
+          <strong>Synced preferences (<code>chrome.storage.sync</code>):</strong> Hover button on/off, button corner
+          position, minimum image size, simultaneous download limit, ZIP bundling preference, completion notifications
+          toggle, original-size Google/Facebook image toggle, and optional Downloads subfolder name. If you are signed
+          into Chrome or Firefox Sync, your browser syncs these preferences across your own profiles according to your
+          browser's privacy policy.
+        </li>
+        <li>
+          <strong>Local storage (<code>chrome.storage.local</code>):</strong> Your last 200 download history entries
+          (filename, source URL, page URL, status, and timestamp), your preferred popup layout (<code>grid</code> or
+          <code>list</code>), and the list of websites where you turned off the hover button. This data stays strictly
+          on your device and is never synced or uploaded.
+        </li>
+        <li>
+          <strong>Session storage (<code>chrome.storage.session</code>):</strong> Your active in-progress download
+          queue, which is cleared automatically when the browser closes.
+        </li>
+      </ul>
+
+      <h2>3. Website Access &amp; Network Requests</h2>
+      <p>
+        Tasbir runs on web pages you visit so it can display the optional in-page image hover button and detect images
+        and publicly linked documents on the current tab.
+      </p>
+      <ul>
+        <li>
+          <strong>Direct browser requests only:</strong> When you open the popup, Tasbir may send credential-free
+          <code>HEAD</code> requests directly to up to the first 40 listed resource URLs on the active page to display
+          file sizes. When you download a file or create a ZIP archive, your browser downloads those files directly from
+          the website hosting them.
+        </li>
+        <li>
+          <strong>Multi-photo posts:</strong> When you explicitly click <strong>Download post</strong> on a Facebook
+          post while original-size mode is enabled, Tasbir reads the linked photo pages in your current browser session
+          to locate the full-resolution image URLs your account can already view.
+        </li>
+        <li>
+          <strong>No third-party transmission:</strong> No page contents, URLs, downloaded files, or download history
+          are ever sent to the developer or any third party.
+        </li>
+        <li>
+          <strong>No remote code:</strong> All extension code is bundled inside the installed package. Tasbir does not
+          load or execute external scripts.
+        </li>
+      </ul>
+
+      <h2>4. Third-Party Services &amp; Data Sharing</h2>
+      <p>
+        Tasbir does not integrate any third-party analytics, tracking, or advertising services and does not share any
+        data with third parties.
+      </p>
+
+      <h2>5. Data Retention &amp; Your Controls</h2>
+      <p>All stored data remains under your control in your browser:</p>
+      <ul>
+        <li><strong>Clear download history:</strong> Open Tasbir → <strong>History</strong> → <strong>Clear history</strong>.</li>
+        <li><strong>Reset settings or per-site exclusions:</strong> Open Tasbir → <strong>Settings</strong> → <strong>Reset settings</strong> or <strong>Turn image button on for all sites</strong>.</li>
+        <li><strong>Remove all data:</strong> Uninstalling Tasbir permanently deletes all locally stored extension data.</li>
+      </ul>
+
+      <h2>6. Changes to This Policy</h2>
+      <p>
+        If Tasbir's privacy practices ever change, this policy will be updated here along with the "Last updated" date
+        above.
+      </p>
+
+      <h2>7. Contact</h2>
+      <p>
+        If you have questions or privacy concerns about Tasbir, please open an issue at
+        <a href="https://github.com/realsanjeev/tasbir/issues">github.com/realsanjeev/tasbir/issues</a>.
+      </p>
+
+      <footer>
+        <span>&copy; 2026 Sanjeev Bhandari (<a href="https://github.com/realsanjeev">realsanjeev</a>)</span>
+        <span>
+          <a href="./">Home</a> ·
+          <a href="https://github.com/realsanjeev/tasbir">GitHub</a> ·
+          <a href="https://github.com/realsanjeev/tasbir/issues">Support</a>
+        </span>
+      </footer>
+    </main>
+  </body>
+</html>

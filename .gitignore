@@ -11,3 +11,6 @@ playwright-report/
 .env.*
 !.env.example
 *.tsbuildinfo
+.agents/
+store-assets/
+videos/
